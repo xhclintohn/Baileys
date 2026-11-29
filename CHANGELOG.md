@@ -1,3 +1,16 @@
+# 1.9.2 (2026-11-29)
+
+### Features
+- **Group statuses are received now** — group status posts arrive as `<status>` stanzas, which the socket previously acked and dropped. They are now decrypted and emitted as normal `messages.upsert` events wrapped in `groupStatusMessageV2`, so bots can detect and moderate them. If decryption fails (missing sender key), a retry receipt is sent so the phone re-sends with the key.
+- **Delete a group status** — new `sock.deleteGroupStatus(jid, key)` deletes a group status post the way the official app does: a bare REVOKE protocol message encrypted with the group sender key and sent on the status channel. Regular message deletes are ignored by WhatsApp for group statuses.
+- **Link previews on text group statuses** — `sendGroupStatus` now resolves link previews for text content, so a posted link shows its preview card instead of the bare URL.
+
+### Fixes
+- **Poll votes actually count now** — `sendPollVote` was relaying the vote without the `<meta polltype="vote" content_type="add_on">` stanza node that real votes carry, so WhatsApp never processed it as a vote. The node is now attached.
+- **Sender keys no longer evict each other** — duplicate sender-key distributions pushed duplicate states into the 5-slot sender key record and could evict the real key, breaking group decryption after a while. Distributions for a known key now only fast-forward its chain.
+- **Interactive sends return the sent message** — `sendMessage` with interactive, interactive-button or product content returned the relay result (a message id string) instead of the sent `WAMessage`, so `.key` was undefined for callers. It now returns the message like every other send.
+- **Group message decryption on GitHub installs** — the committed `lib/Utils/decode-wa-message.js` had drifted from source and routed sender-key (`skmsg`) payloads to the wrong decryptor, returning empty bytes. It is now synced with the source build.
+
 # 1.9.1 (2026-11-28)
 
 ### Fixes

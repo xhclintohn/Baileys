@@ -1310,6 +1310,13 @@ await sock.sendMessage(groupJid, {
  }
 });
 ```
+
+Group statuses posted by members are also **received** as normal `messages.upsert` events, wrapped in `groupStatusMessageV2` — check for that key to detect them (e.g. for moderation). As a group admin you can delete one with `deleteGroupStatus`:
+
+```javascript
+// Delete a group status post (admin only)
+await sock.deleteGroupStatus(groupJid, { id: statusMsg.key.id, participant: statusMsg.key.participant });
+```
 </details>
 
 <details>
