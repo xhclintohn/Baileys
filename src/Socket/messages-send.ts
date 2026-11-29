@@ -108,7 +108,7 @@ import {
 } from './payment.js'
 import { sendStickerPack } from './stickerPack.js'
 import { makeUsernameSocket } from './username'
-import { ToxicHandler, type GroupStatusOptions, sendGroupStatus } from './groupStatus.js'
+import { ToxicHandler, type GroupStatusOptions, sendGroupStatus, deleteGroupStatus } from './groupStatus.js'
 
 export const makeMessagesSocket = (config: SocketConfig) => {
         const {
@@ -2062,7 +2062,18 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 			}
 		)
 
-		await relayMessage(jid, fullMsg.message!, { messageId: fullMsg.key.id! })
+		await relayMessage(jid, fullMsg.message!, {
+			messageId: fullMsg.key.id!,
+			additionalNodes: [
+				{
+					tag: 'meta',
+					attrs: {
+						polltype: 'vote',
+						content_type: 'add_on'
+					}
+				}
+			]
+		})
 
 		if (config.emitOwnEvents) {
 			process.nextTick(async () => {
@@ -2112,10 +2123,28 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                                         relayMessage,
                                         waUploadToServer,
                                         userJid: authState.creds.me?.id,
-                                        userLid: authState.creds.me?.lid
+                                        userLid: authState.creds.me?.lid,
+                                        getUrlInfo: text =>
+                                                getUrlInfo(text, {
+                                                        thumbnailWidth: linkPreviewImageThumbnailWidth,
+                                                        fetchOpts: {
+                                                                timeout: 3_000,
+                                                                ...(httpRequestOptions || {})
+                                                        },
+                                                        logger,
+                                                        uploadImage: generateHighQualityLinkPreview ? waUploadToServer : undefined
+                                                })
                                 },
                                 options
                         ),
+                deleteGroupStatus: (jid: string, key: { id: string; participant?: string; fromMe?: boolean }) =>
+                        deleteGroupStatus(jid, key, {
+                                sendNode,
+                                signalRepository,
+                                groupMetadata,
+                                userJid: authState.creds.me?.id,
+                                userLid: authState.creds.me?.lid
+                        }),
                 getPNForLID: (lid: string) => signalRepository.lidMapping.getPNForLID(lid),
                 getPNsForLIDs: (lids: string[]) => signalRepository.lidMapping.getPNsForLIDs(lids),
                 getLIDForPN: (pn: string) => signalRepository.lidMapping.getLIDForPN(pn),
@@ -2236,17 +2265,20 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                                                 case 'PRODUCT': {
                                                         const productContent = await toxicHandler.handleProduct(content as any, jid, quoted)
                                                         const productMsg = await generateWAMessageFromContent(jid, productContent, { quoted } as any)
-                                                        return relayMessage(jid, productMsg.message!, { messageId: productMsg.key.id! })
+                                                        await relayMessage(jid, productMsg.message!, { messageId: productMsg.key.id! })
+                                                        return productMsg
                                                 }
                                                 case 'INTERACTIVE': {
                                                         const interactiveContent = await toxicHandler.handleInteractive(content as any, jid, quoted)
                                                         const interactiveMsg = await generateWAMessageFromContent(jid, interactiveContent, { quoted, userJid } as any)
-                                                        return relayMessage(jid, interactiveMsg.message!, { messageId: interactiveMsg.key.id! })
+                                                        await relayMessage(jid, interactiveMsg.message!, { messageId: interactiveMsg.key.id! })
+                                                        return interactiveMsg
                                                 }
                                                 case 'INTERACTIVE_BUTTONS': {
                                                         const interactiveBtnContent = await toxicHandler.handleInteractiveButtons(content as any, jid, quoted)
                                                         const interactiveBtnMsg = await generateWAMessageFromContent(jid, interactiveBtnContent, { quoted, userJid } as any)
-                                                        return relayMessage(jid, interactiveBtnMsg.message!, { messageId: interactiveBtnMsg.key.id! })
+                                                        await relayMessage(jid, interactiveBtnMsg.message!, { messageId: interactiveBtnMsg.key.id! })
+                                                        return interactiveBtnMsg
                                                 }
                                                 case 'ALBUM':
                                                         return toxicHandler.handleAlbum(content as any, jid, quoted)
