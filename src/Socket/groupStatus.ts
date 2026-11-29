@@ -3,15 +3,17 @@ import crypto from 'crypto'
 import { proto } from '../../WAProto/index.js'
 import {
         delay,
+        encodeWAMessage,
         generateMessageID,
+        generateMessageIDV2,
         generateWAMessage,
         generateWAMessageContent,
         generateWAMessageFromContent,
         prepareWAMessageMedia
 } from '../Utils/index.js'
-import { isJidGroup, isPnUser, jidNormalizedUser, STORIES_JID } from '../WABinary/index.js'
+import { isJidGroup, isPnUser, jidNormalizedUser, STORIES_JID, type BinaryNode } from '../WABinary/index.js'
 import type { ILogger } from '../Utils/logger.js'
-import type { MediaGenerationOptions, WAMediaUploadFunction } from '../Types/Message.js'
+import type { MediaGenerationOptions, WAMediaUploadFunction, WAUrlInfo } from '../Types/Message.js'
 import type { WAMessage, AnyMessageContent } from '../Types/index.js'
 import type { SocketConfig } from '../Types/Socket.js'
 
@@ -665,6 +667,7 @@ export type GroupStatusDeps = {
         waUploadToServer: WAMediaUploadFunction
         userJid?: string
         userLid?: string
+        getUrlInfo?: (text: string) => Promise<WAUrlInfo | undefined>
 }
 
 export const sendGroupStatus = async (
@@ -673,9 +676,9 @@ export const sendGroupStatus = async (
         deps: GroupStatusDeps,
         options: GroupStatusOptions = {}
 ): Promise<WAMessage> => {
-        const { relayMessage, waUploadToServer, userJid, userLid } = deps
+        const { relayMessage, waUploadToServer, userJid, userLid, getUrlInfo } = deps
 
-        const inner = await generateWAMessageContent(content, { ...options, upload: waUploadToServer })
+        const inner = await generateWAMessageContent(content, { ...options, upload: waUploadToServer, getUrlInfo })
 
         const authorJid = userLid || userJid
         for (const key of ['imageMessage', 'videoMessage', 'audioMessage', 'stickerMessage'] as const) {
@@ -715,4 +718,52 @@ export const sendGroupStatus = async (
         await relayMessage(jid, wrapped.message!, { messageId: wrapped.key.id! })
 
         return wrapped
+}
+
+export type DeleteGroupStatusDeps = {
+        sendNode: (node: BinaryNode) => Promise<unknown>
+        signalRepository: {
+                encryptGroupMessage: (args: { group: string; meId: string; data: Uint8Array }) => Promise<{ ciphertext: Uint8Array }>
+        }
+        groupMetadata: (jid: string) => Promise<{ addressingMode?: string } | undefined>
+        userJid?: string
+        userLid?: string
+}
+
+export const deleteGroupStatus = async (
+        jid: string,
+        key: { id: string; participant?: string; fromMe?: boolean },
+        deps: DeleteGroupStatusDeps
+): Promise<void> => {
+        const { sendNode, signalRepository, groupMetadata, userJid, userLid } = deps
+
+        const payload: proto.IMessage = {
+                protocolMessage: {
+                        key: {
+                                remoteJid: jid,
+                                fromMe: key.fromMe ?? false,
+                                id: key.id,
+                                participant: key.participant
+                        },
+                        type: proto.Message.ProtocolMessage.Type.REVOKE
+                },
+                messageContextInfo: {}
+        }
+
+        const bytes = encodeWAMessage(payload)
+
+        let addressingMode = 'lid'
+        try {
+                const meta = await groupMetadata(jid)
+                addressingMode = meta?.addressingMode || 'lid'
+        } catch {}
+
+        const meId = addressingMode === 'lid' ? userLid || userJid : userJid
+        const { ciphertext } = await signalRepository.encryptGroupMessage({ group: jid, meId: meId!, data: bytes })
+
+        await sendNode({
+                tag: 'status',
+                attrs: { to: jid, id: generateMessageIDV2(userJid), type: 'text' },
+                content: [{ tag: 'enc', attrs: { v: '2', type: 'skmsg' }, content: ciphertext }]
+        })
 }

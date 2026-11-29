@@ -1932,18 +1932,61 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
         const handleChannelStatus = async (node: BinaryNode) => {
                 const status = decodeChannelStatus(node)
-                if (!status) {
-                        try {
-                                await sendMessageAck(node)
-                        } catch (error) {
-                                onUnexpectedError(error as Error, 'acking status stanza')
-                        }
+                if (status) {
+                        ev.buffer()
+                        ev.emit('newsletter.status', status)
+                        ev.flush()
                         return
                 }
 
-                ev.buffer()
-                ev.emit('newsletter.status', status)
-                ev.flush()
+                if (isJidGroup(node.attrs.from)) {
+                        try {
+                                const { fullMessage: msg, decrypt } = decryptMessageNode(
+                                        node,
+                                        authState.creds.me!.id,
+                                        authState.creds.me!.lid || '',
+                                        signalRepository,
+                                        logger
+                                )
+                                let decryptFailed = false
+                                await messageMutex.mutex(async () => {
+                                        await decrypt()
+
+                                        const hasContent =
+                                                !!msg.message &&
+                                                Object.keys(msg.message).some(
+                                                        k => k !== 'senderKeyDistributionMessage' && k !== 'messageContextInfo'
+                                                )
+                                        if (!hasContent) {
+                                                decryptFailed =
+                                                        msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT
+                                                return
+                                        }
+
+                                        if (!msg.message!.groupStatusMessageV2 && !msg.message!.groupStatusMessage) {
+                                                msg.message = { groupStatusMessageV2: { message: msg.message } }
+                                        }
+
+                                        cleanMessage(msg, authState.creds.me!.id, authState.creds.me!.lid!)
+                                        await upsertMessage(msg, node.attrs.offline ? 'append' : 'notify')
+                                })
+                                if (decryptFailed) {
+                                        try {
+                                                await sendRetryRequest(node)
+                                        } catch (error) {
+                                                onUnexpectedError(error as Error, 'sending group status retry receipt')
+                                        }
+                                }
+                        } catch (error) {
+                                onUnexpectedError(error as Error, 'handling group status')
+                        }
+                }
+
+                try {
+                        await sendMessageAck(node)
+                } catch (error) {
+                        onUnexpectedError(error as Error, 'acking status stanza')
+                }
         }
 
         const offlineNodeProcessor = makeOfflineNodeProcessor(

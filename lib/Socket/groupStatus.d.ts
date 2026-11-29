@@ -1,12 +1,12 @@
 import { proto } from '../../WAProto/index.js';
+import { type BinaryNode } from '../WABinary/index.js';
 import type { ILogger } from '../Utils/logger.js';
-import type { MediaGenerationOptions, WAMediaUploadFunction } from '../Types/Message.js';
+import type { MediaGenerationOptions, WAMediaUploadFunction, WAUrlInfo } from '../Types/Message.js';
 import type { WAMessage, AnyMessageContent } from '../Types/index.js';
 import type { SocketConfig } from '../Types/Socket.js';
 export type ToxicMessageType = 'PAYMENT' | 'PRODUCT' | 'INTERACTIVE' | 'INTERACTIVE_BUTTONS' | 'ALBUM' | 'EVENT' | 'POLL_RESULT' | 'GROUP_STORY';
 export type ToxicSendContent = Record<string, any>;
 export declare class ToxicHandler {
-    private utils;
     private relayMessage;
     private waUploadToServer;
     private config;
@@ -17,8 +17,8 @@ export declare class ToxicHandler {
     detectType(content: ToxicSendContent): ToxicMessageType | null;
     handlePayment(content: ToxicSendContent, quoted?: WAMessage): Promise<proto.IMessage>;
     handleProduct(content: ToxicSendContent, jid: string, quoted?: WAMessage): Promise<proto.IMessage>;
+    handleInteractiveButtons(content: ToxicSendContent, _jid: string, _quoted?: WAMessage): Promise<proto.IMessage>;
     handleInteractive(content: ToxicSendContent, jid: string, quoted?: WAMessage): Promise<proto.IMessage>;
-    handleInteractiveButtons(content: ToxicSendContent, jid: string, quoted?: WAMessage): Promise<proto.IMessage>;
     handleAlbum(content: ToxicSendContent, jid: string, quoted?: WAMessage): Promise<WAMessage>;
     handleEvent(content: ToxicSendContent, jid: string, quoted?: WAMessage): Promise<WAMessage>;
     handlePollResult(content: ToxicSendContent, jid: string, quoted?: WAMessage): Promise<WAMessage>;
@@ -33,7 +33,29 @@ export type GroupStatusDeps = {
     waUploadToServer: WAMediaUploadFunction;
     userJid?: string;
     userLid?: string;
+    getUrlInfo?: (text: string) => Promise<WAUrlInfo | undefined>;
 };
 export declare const sendGroupStatus: (jid: string, content: AnyMessageContent, deps: GroupStatusDeps, options?: GroupStatusOptions) => Promise<WAMessage>;
-export {};
+export type DeleteGroupStatusDeps = {
+    sendNode: (node: BinaryNode) => Promise<unknown>;
+    signalRepository: {
+        encryptGroupMessage: (args: {
+            group: string;
+            meId: string;
+            data: Uint8Array;
+        }) => Promise<{
+            ciphertext: Uint8Array;
+        }>;
+    };
+    groupMetadata: (jid: string) => Promise<{
+        addressingMode?: string;
+    } | undefined>;
+    userJid?: string;
+    userLid?: string;
+};
+export declare const deleteGroupStatus: (jid: string, key: {
+    id: string;
+    participant?: string;
+    fromMe?: boolean;
+}, deps: DeleteGroupStatusDeps) => Promise<void>;
 //# sourceMappingURL=groupStatus.d.ts.map
