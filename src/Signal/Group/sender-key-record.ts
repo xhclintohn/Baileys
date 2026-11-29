@@ -1,4 +1,5 @@
 import { BufferJSON } from '../../Utils/generics'
+import { SenderChainKey } from './sender-chain-key'
 import { SenderKeyState } from './sender-key-state'
 
 export interface SenderKeyStateStructure {
@@ -42,6 +43,13 @@ export class SenderKeyRecord {
 	}
 
 	public addSenderKeyState(id: number, iteration: number, chainKey: Uint8Array, signatureKey: Uint8Array): void {
+		const existing = this.senderKeyStates.find(state => state.getKeyId() === id)
+		if (existing) {
+			if (iteration > existing.getSenderChainKey().getIteration()) {
+				existing.setSenderChainKey(new SenderChainKey(iteration, chainKey))
+			}
+			return
+		}
 		this.senderKeyStates.push(new SenderKeyState(id, iteration, chainKey, null, signatureKey))
 		if (this.senderKeyStates.length > this.MAX_STATES) {
 			this.senderKeyStates.shift()
