@@ -5,7 +5,7 @@ import { proto } from '../../WAProto/index.js';
 import type { MessageReceiptType, ArticleCardOptions, MessageRelayOptions, NewChatMessageCapInfo, SocketConfig, WAMessage, WAMessageKey } from '../Types/index.js';
 import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
 export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
-    sendArticleCard: (jid: string, card: ArticleCardOptions) => Promise<string | WAMessage | undefined>;
+    sendArticleCard: (jid: string, card: ArticleCardOptions) => Promise<WAMessage | undefined>;
     sendMessageAck: (node: BinaryNode, errorCode?: number) => Promise<void>;
     sendRetryRequest: (node: BinaryNode, forceIncludeKeys?: boolean) => Promise<void>;
     rejectCall: (callId: string, callFrom: string) => Promise<void>;
@@ -162,7 +162,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     updateMediaMessage: (message: WAMessage) => Promise<WAMessage>;
     sendRichHtml: (jid: string, content: string | Record<string, any>, options?: import("../Types").MiscMessageGenerationOptions) => Promise<WAMessage>;
     sendRichHtmlMessage: (jid: string, content: string | Record<string, any>, options?: import("../Types").MiscMessageGenerationOptions) => Promise<WAMessage>;
-    sendMessage: (jid: string, content: import("../Types").AnyMessageContent, options?: import("../Types").MiscMessageGenerationOptions) => Promise<string | WAMessage | undefined>;
+    sendMessage: (jid: string, content: import("../Types").AnyMessageContent, options?: import("../Types").MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
     sendMetaAI: (text: string, opts?: any) => Promise<string>;
     sendInteractive: (jid: string, text: string, options?: {
         title?: string;
