@@ -880,7 +880,11 @@ export const makeSocket = (config: SocketConfig) => {
                 }
         })
         ws.on('error', mapWebSocketError(end))
-        ws.on('close', () => void end(new Boom('Connection Terminated', { statusCode: DisconnectReason.connectionClosed })))
+        ws.on('close', (code?: number, reason?: Buffer | string) => {
+                const reasonText = reason ? reason.toString().trim() : ''
+                const detail = typeof code === 'number' ? ` (ws close ${code}${reasonText ? `: ${reasonText}` : ''})` : ''
+                void end(new Boom(`Connection Terminated${detail}`, { statusCode: DisconnectReason.connectionClosed }))
+        })
         ws.on(
                 'CB:xmlstreamend',
                 () => void end(new Boom('Connection Terminated by Server', { statusCode: DisconnectReason.connectionClosed }))
