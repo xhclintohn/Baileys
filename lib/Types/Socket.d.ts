@@ -13,6 +13,7 @@ export type CacheStore = {
     set<T>(key: string, value: T): Promise<void> | void | number | boolean;
     del(key: string): void | Promise<void> | number | boolean;
     flushAll(): void | Promise<void>;
+    close?: () => void;
 };
 export type PossiblyExtendedCacheStore = CacheStore & {
     mget?: <T>(keys: string[]) => Promise<Record<string, T | undefined>>;
@@ -35,6 +36,7 @@ export type SocketConfig = {
     logger: ILogger;
     version: WAVersion;
     browser: WABrowserDescription;
+    pushName?: string;
     fetchAgent?: Agent;
     printQRInTerminal?: boolean;
     emitOwnEvents: boolean;
@@ -54,6 +56,10 @@ export type SocketConfig = {
     placeholderResendCache?: CacheStore;
     linkPreviewImageThumbnailWidth: number;
     syncFullHistory: boolean;
+    offlinePendingFlushTimeoutMs?: number;
+    offlineBatchSize?: number;
+    offlineRefillThreshold?: number;
+    ignoreOfflineMessages?: boolean;
     fireInitQueries: boolean;
     generateHighQualityLinkPreview: boolean;
     enableAutoSessionRecreation: boolean;
