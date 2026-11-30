@@ -1,3 +1,10 @@
+# 1.9.3 (2026-11-30)
+
+### Fixes
+- **Pre-pairing notification ack no longer throws** — `sendMessageAck` read `creds.me!.id`, which is undefined before pairing, so the ack for the `companion_reg_refresh` notification during QR pairing never reached the server ("failed to ack notification" in logs). It now uses `creds.me?.id`; notification acks go out pre-pairing and registered message acks keep their `from` attribute.
+- **Payment sends return the sent message** — the PAYMENT case in `sendMessage` returned the relay result (a message id string) instead of the `WAMessage`, the same contract bug fixed for interactive/product sends in 1.9.2. It now returns the message, so `.key` works on payment sends.
+- **Connection errors say why the socket closed** — the WebSocket close handler now appends the close code (and reason when present) to the "Connection Terminated" error, so server recycling (1000/1001), dead connections (1006) and server faults (1011–1013) are distinguishable in logs. The disconnect reason/status code is unchanged, so reconnect behavior is unaffected.
+
 # 1.9.2 (2026-11-29)
 
 ### Features
