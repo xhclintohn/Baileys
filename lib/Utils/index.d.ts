@@ -21,5 +21,13 @@ export * from './message-retry-manager.js';
 export * from './browser-utils.js';
 export * from './companion-reg-client-utils.js';
 export * from './identity-change-handler.js';
+export * from './server-encrypt-notification.js';
+export * from './sync-key-auto-resolve.js';
 export * from './stanza-ack.js';
+export * from './offline-node-processor.js';
+export * from './offline-resume.js';
+export * from './history-chunk-queue.js';
+export * from './meta-ai.js';
+export * from './pairing.js';
+export * from './view-once.js';
 //# sourceMappingURL=index.d.ts.map
