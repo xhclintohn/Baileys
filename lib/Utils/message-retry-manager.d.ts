@@ -45,6 +45,7 @@ export declare class MessageRetryManager {
     private messageKeyIndex;
     private sessionRecreateHistory;
     private retryCounters;
+    private baseKeys;
     private pendingPhoneRequests;
     private readonly maxMsgRetryCount;
     private statistics;
@@ -65,6 +66,10 @@ export declare class MessageRetryManager {
     markRetryFailed(messageId: string): void;
     schedulePhoneRequest(messageId: string, callback: () => void, delay?: number): void;
     cancelPendingPhoneRequest(messageId: string): void;
+    clear(): void;
+    saveBaseKey(addr: string, msgId: string, baseKey: Uint8Array): void;
+    hasSameBaseKey(addr: string, msgId: string, baseKey: Uint8Array): boolean;
+    deleteBaseKey(addr: string, msgId: string): void;
     private keyToString;
     private removeRecentMessage;
 }

@@ -7,6 +7,7 @@ type BaileysBufferableEventEmitter = BaileysEventEmitter & {
     createBufferedFunction<A extends any[], T>(work: (...args: A) => Promise<T>): (...args: A) => Promise<T>;
     flush(): boolean;
     isBuffering(): boolean;
+    destroy(): void;
 };
 export declare const makeEventBuffer: (logger: ILogger) => BaileysBufferableEventEmitter;
 export {};

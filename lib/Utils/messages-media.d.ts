@@ -1,6 +1,6 @@
 import { Boom } from '@hapi/boom';
 import type { Agent } from 'https';
-import { Readable } from 'stream';
+import { Readable, Transform } from 'stream';
 import { URL } from 'url';
 import { proto } from '../../WAProto/index.js';
 import { type MediaType } from '../Defaults/index.js';
@@ -9,8 +9,8 @@ import { type BinaryNode } from '../WABinary/index.js';
 import type { ILogger } from './logger.js';
 export declare const hkdfInfoKey: (type: MediaType) => string;
 export declare const getRawMediaUploadData: (media: WAMediaUpload, mediaType: MediaType, logger?: ILogger) => Promise<{
-    filePath: any;
-    fileSha256: any;
+    filePath: string;
+    fileSha256: NonSharedBuffer;
     fileLength: number;
 }>;
 export declare function getMediaKeys(buffer: Uint8Array | string | null | undefined, mediaType: MediaType): Promise<MediaDecryptionKeyInfo>;
@@ -29,26 +29,26 @@ export type ProfilePictureOptions = {
     quality?: number;
 };
 export declare const generateProfilePicture: (mediaUpload: WAMediaUpload, options?: ProfilePictureOptions) => Promise<{
-    img: Buffer;
+    img: any;
 }>;
-export declare const mediaMessageSHA256B64: (message: WAMessageContent) => any;
-export declare function getAudioDuration(buffer: Buffer | string | Readable): Promise<any>;
+export declare const mediaMessageSHA256B64: (message: WAMessageContent) => string | null | undefined;
+export declare function getAudioDuration(buffer: Buffer | string | Readable): Promise<number | undefined>;
 export declare function getAudioWaveform(buffer: Buffer | string | Readable, logger?: ILogger): Promise<Uint8Array<ArrayBuffer> | undefined>;
-export declare const toReadable: (buffer: Buffer) => any;
-export declare const toBuffer: (stream: Readable) => Promise<any>;
+export declare const toReadable: (buffer: Buffer) => Readable;
+export declare const toBuffer: (stream: Readable) => Promise<Buffer<ArrayBuffer>>;
 export declare const getStream: (item: WAMediaUpload, opts?: RequestInit & {
     maxContentLength?: number;
 }) => Promise<{
-    readonly stream: any;
+    readonly stream: Readable;
     readonly type: "buffer";
 } | {
-    readonly stream: any;
+    readonly stream: Readable;
     readonly type: "readable";
 } | {
-    readonly stream: any;
+    readonly stream: Readable;
     readonly type: "remote";
 } | {
-    readonly stream: any;
+    readonly stream: import("fs").ReadStream;
     readonly type: "file";
 }>;
 export declare function generateThumbnail(file: string, mediaType: 'video' | 'image', options: {
@@ -62,7 +62,7 @@ export declare function generateThumbnail(file: string, mediaType: 'video' | 'im
 }>;
 export declare const getHttpStream: (url: string | URL, options?: RequestInit & {
     isStream?: true;
-}) => Promise<any>;
+}) => Promise<Readable>;
 type EncryptedStreamOptions = {
     saveOriginalFileIfRequired?: boolean;
     logger?: ILogger;
@@ -70,22 +70,23 @@ type EncryptedStreamOptions = {
     mediaKey?: Buffer;
 };
 export declare const encryptedStream: (media: WAMediaUpload, mediaType: MediaType, { logger, saveOriginalFileIfRequired, opts, mediaKey: providedMediaKey }?: EncryptedStreamOptions) => Promise<{
-    mediaKey: any;
+    mediaKey: Buffer<ArrayBufferLike>;
     originalFilePath: string | undefined;
-    encFilePath: any;
-    mac: any;
-    fileEncSha256: any;
-    fileSha256: any;
+    encFilePath: string;
+    mac: Buffer<ArrayBuffer>;
+    fileEncSha256: NonSharedBuffer;
+    fileSha256: NonSharedBuffer;
     fileLength: number;
 }>;
 export type MediaDownloadOptions = {
     startByte?: number;
     endByte?: number;
     options?: RequestInit;
+    host?: string;
 };
-export declare const getUrlFromDirectPath: (directPath: string) => string;
-export declare const downloadContentFromMessage: ({ mediaKey, directPath, url }: DownloadableMessage, type: MediaType, opts?: MediaDownloadOptions) => Promise<any>;
-export declare const downloadEncryptedContent: (downloadUrl: string, { cipherKey, iv }: MediaDecryptionKeyInfo, { startByte, endByte, options }?: MediaDownloadOptions) => Promise<any>;
+export declare const getUrlFromDirectPath: (directPath: string, host?: string) => string;
+export declare const downloadContentFromMessage: ({ mediaKey, directPath, url }: DownloadableMessage, type: MediaType, opts?: MediaDownloadOptions) => Promise<Transform>;
+export declare const downloadEncryptedContent: (downloadUrl: string, { cipherKey, iv }: MediaDecryptionKeyInfo, { startByte, endByte, options }?: MediaDownloadOptions) => Promise<Transform>;
 export declare function extensionForMediaMessage(message: WAMessageContent): string;
 type MediaUploadResult = {
     url?: string;
@@ -93,6 +94,10 @@ type MediaUploadResult = {
     meta_hmac?: string;
     ts?: number;
     fbid?: number;
+    thumbnail_info?: {
+        thumbnail_direct_path?: string;
+        thumbnail_sha256?: string;
+    };
 };
 export type UploadParams = {
     url: string;

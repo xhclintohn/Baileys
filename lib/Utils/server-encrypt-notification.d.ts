@@ -25,3 +25,4 @@ export type ServerEncryptNotificationContext = {
     logger: ILogger;
 };
 export declare function handleServerEncryptNotification(node: BinaryNode, ctx: ServerEncryptNotificationContext): Promise<ServerEncryptNotificationResult>;
+//# sourceMappingURL=server-encrypt-notification.d.ts.map
