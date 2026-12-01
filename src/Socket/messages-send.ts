@@ -2258,9 +2258,9 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                                         switch (toxicType) {
                                                 case 'PAYMENT': {
                                                         const paymentContent = await toxicHandler.handlePayment(content as any, quoted)
-                                                        return relayMessage(jid, paymentContent, {
-                                                                messageId: generateMessageIDV2(sock.user?.id)
-                                                        })
+                                                        const paymentMsg = await generateWAMessageFromContent(jid, paymentContent, { quoted } as any)
+                                                        await relayMessage(jid, paymentMsg.message!, { messageId: paymentMsg.key.id! })
+                                                        return paymentMsg
                                                 }
                                                 case 'PRODUCT': {
                                                         const productContent = await toxicHandler.handleProduct(content as any, jid, quoted)

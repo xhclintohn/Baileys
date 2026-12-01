@@ -39,15 +39,70 @@ export type NewsletterUpdate = {
 };
 export interface NewsletterCreateResponse {
     id: string;
-    state: { type: string };
+    state: {
+        type: string;
+    };
     thread_metadata: {
         creation_time: string;
-        description: { id: string; text: string; update_time: string };
+        description: {
+            id: string;
+            text: string;
+            update_time: string;
+        };
         handle: string | null;
         invite: string;
-        name: { id: string; text: string; update_time: string };
-        picture: { direct_path: string; id: string; type: string };
-        preview: { direct_path: string; id: string; type: string };
+        name: {
+            id: string;
+            text: string;
+            update_time: string;
+        };
+        picture: {
+            direct_path: string;
+            id: string;
+            type: string;
+        };
+        preview: {
+            direct_path: string;
+            id: string;
+            type: string;
+        };
+        subscribers_count: string;
+        verification: 'VERIFIED' | 'UNVERIFIED';
+    };
+    viewer_metadata: {
+        mute: 'ON' | 'OFF';
+        role: NewsletterViewRole;
+    };
+}
+export interface NewsletterCreateResponse {
+    id: string;
+    state: {
+        type: string;
+    };
+    thread_metadata: {
+        creation_time: string;
+        description: {
+            id: string;
+            text: string;
+            update_time: string;
+        };
+        handle: string | null;
+        invite: string;
+        name: {
+            id: string;
+            text: string;
+            update_time: string;
+        };
+        picture: {
+            direct_path: string;
+            id: string;
+            type: string;
+        };
+        preview: {
+            direct_path: string;
+            id: string;
+            type: string;
+        };
         subscribers_count: string;
         verification: 'VERIFIED' | 'UNVERIFIED';
     };
@@ -72,7 +127,10 @@ export interface NewsletterMetadata {
         id?: string;
     };
     verification?: 'VERIFIED' | 'UNVERIFIED';
-    reaction_codes?: { code: string; count: number }[];
+    reaction_codes?: {
+        code: string;
+        count: number;
+    }[];
     mute_state?: 'ON' | 'OFF';
     thread_metadata?: {
         creation_time?: number;
@@ -80,3 +138,4 @@ export interface NewsletterMetadata {
         description?: string;
     };
 }
+//# sourceMappingURL=Mex.d.ts.map

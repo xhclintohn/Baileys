@@ -2,7 +2,7 @@ import type { CatalogCollection, OrderDetails, Product, ProductCreate, ProductUp
 import { type BinaryNode } from '../WABinary/index.js';
 export declare const parseCatalogNode: (node: BinaryNode) => {
     products: Product[];
-    nextPageCursor: any;
+    nextPageCursor: string | undefined;
 };
 export declare const parseCollectionsNode: (node: BinaryNode) => {
     collections: CatalogCollection[];

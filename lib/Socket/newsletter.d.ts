@@ -86,14 +86,12 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("..").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("..").USyncQueryResultList[] | undefined>;
-    updateProfilePicture: (jid: string, content: WAMediaUpload, dimensions?: {
-        width: number;
-        height: number;
-    }) => Promise<void>;
+    updateProfilePicture: (jid: string, content: WAMediaUpload, options?: import("..").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
     updateProfileName: (name: string) => Promise<void>;
     updateBlockStatus: (jid: string, action: "block" | "unblock") => Promise<void>;
+    reportInteropSpam: (jid: string, spamFlow?: string) => Promise<void>;
     updateDisableLinkPreviewsPrivacy: (isPreviewsDisabled: boolean) => Promise<void>;
     updateCallPrivacy: (value: import("..").WAPrivacyCallValue) => Promise<void>;
     updateMessagesPrivacy: (value: import("..").WAPrivacyMessagesValue) => Promise<void>;
@@ -107,6 +105,15 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
     getBusinessProfile: (jid: string) => Promise<import("..").WABusinessProfile | void>;
     resyncAppState: (collections: readonly ("critical_unblock_low" | "regular_high" | "regular_low" | "critical_block" | "regular")[], isInitialSync: boolean) => Promise<void>;
     chatModify: (mod: import("..").ChatModification, jid: string) => Promise<void>;
+    archiveChat: (jid: string, archive: boolean, lastMessages: any[]) => Promise<void>;
+    clearChat: (jid: string, lastMessages: any[], options?: {
+        deleteStarred?: boolean;
+    }) => Promise<void>;
+    deleteMessageForMe: (jid: string, key: import("..").WAMessageKey, timestamp: number, deleteMedia?: boolean) => Promise<void>;
+    deleteChat: (jid: string, lastMessages: any[]) => Promise<void>;
+    pinChat: (jid: string, pin: boolean) => Promise<void>;
+    muteChat: (jid: string, mute: number | null) => Promise<void>;
+    markChatRead: (jid: string, markRead: boolean, lastMessages: any[]) => Promise<void>;
     cleanDirtyBits: (type: "account_sync" | "groups", fromTimestamp?: number | string) => Promise<void>;
     addOrEditContact: (jid: string, contact: import("..").proto.SyncActionValue.IContactAction) => Promise<void>;
     removeContact: (jid: string) => Promise<void>;
@@ -129,6 +136,7 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
         createBufferedFunction<A extends any[], T>(work: (...args: A) => Promise<T>): (...args: A) => Promise<T>;
         flush(): boolean;
         isBuffering(): boolean;
+        destroy(): void;
     };
     authState: {
         creds: import("..").AuthenticationCreds;
@@ -144,8 +152,9 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
     sendNode: (frame: import("..").BinaryNode) => Promise<void>;
     logout: (msg?: string) => Promise<void>;
     end: (error: Error | undefined) => Promise<void>;
-    onUnexpectedError: (err: Error | Boom, msg: string) => void;
-    uploadPreKeys: (count?: number, retryCount?: number) => Promise<void>;
+    registerSocketEndHandler: (handler: (error: Error | undefined) => void | Promise<void>) => void;
+    onUnexpectedError: (err: Error | import("@hapi/boom").Boom, msg: string) => void;
+    uploadPreKeys: (count?: number) => Promise<void>;
     uploadPreKeysToServerIfRequired: () => Promise<void>;
     digestKeyBundle: () => Promise<void>;
     rotateSignedPreKey: () => Promise<void>;
@@ -160,6 +169,27 @@ export declare const makeNewsletterSocket: (config: SocketConfig) => {
         jid: string;
         exists: boolean;
     }[] | undefined>;
+    fetchAccountReachoutTimelock: () => Promise<import("..").ReachoutTimelockState>;
+    fetchNewChatMessageCap: () => Promise<import("..").NewChatMessageCapInfo>;
+    offlineResume: {
+        attachQueue(q: {
+            pendingCount: number;
+            receivedCount: number;
+            processedCount: number;
+            failedCount: number;
+            isIdle: () => boolean;
+            waitForIdle: () => Promise<void>;
+            onStanzaProcessed?: (fn: () => void) => () => void;
+        }): void;
+        begin(): void;
+        handlePreview(count: number | string | undefined): void;
+        noteReceived(): void;
+        handleTerminal(count: number | string | undefined): void;
+        isActive(): boolean;
+        isFinalized(): boolean;
+        metrics: () => import("..").OfflineResumeMetrics;
+        dispose(): void;
+    };
 };
 export type NewsletterSocket = ReturnType<typeof makeNewsletterSocket>;
 //# sourceMappingURL=newsletter.d.ts.map

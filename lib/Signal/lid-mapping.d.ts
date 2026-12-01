@@ -11,7 +11,10 @@ export declare class LIDMappingStore {
     storeLIDPNMappings(pairs: LIDMapping[]): Promise<void>;
     getLIDForPN(pn: string): Promise<string | null>;
     getLIDsForPNs(pns: string[]): Promise<LIDMapping[] | null>;
-    getPNsForLIDs(lids: string[]): Promise<LIDMapping[] | null>;
+    private _getLIDsForPNsImpl;
     getPNForLID(lid: string): Promise<string | null>;
+    getPNsForLIDs(lids: string[]): Promise<LIDMapping[] | null>;
+    private _getPNsForLIDsImpl;
+    close(): void;
 }
 //# sourceMappingURL=lid-mapping.d.ts.map

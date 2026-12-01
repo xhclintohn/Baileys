@@ -159,7 +159,7 @@ export declare const makeMessagesSocket: (config: SocketConfig) => {
     updateMediaMessage: (message: WAMessage) => Promise<WAMessage>;
     sendRichHtml: (jid: string, content: string | Record<string, any>, options?: MiscMessageGenerationOptions) => Promise<WAMessage>;
     sendRichHtmlMessage: (jid: string, content: string | Record<string, any>, options?: MiscMessageGenerationOptions) => Promise<WAMessage>;
-    sendMessage: (jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions) => Promise<string | WAMessage | undefined>;
+    sendMessage: (jid: string, content: AnyMessageContent, options?: MiscMessageGenerationOptions) => Promise<WAMessage | undefined>;
     sendMetaAI: (text: string, opts?: any) => Promise<string>;
     sendInteractive: (jid: string, text: string, options?: {
         title?: string;

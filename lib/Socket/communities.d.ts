@@ -50,7 +50,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     getOrderDetails: (orderId: string, tokenBase64: string) => Promise<import("../Types").OrderDetails>;
     getCatalog: ({ jid, limit, cursor }: import("../Types").GetCatalogOptions) => Promise<{
         products: import("../Types").Product[];
-        nextPageCursor: any;
+        nextPageCursor: string | undefined;
     }>;
     getCollections: (jid?: string, limit?: number) => Promise<{
         collections: import("../Types").CatalogCollection[];
@@ -63,15 +63,24 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     updateBussinesProfile: (args: import("../Types/Bussines.js").UpdateBussinesProfileProps) => Promise<any>;
     updateCoverPhoto: (photo: import("../Types").WAMediaUpload) => Promise<number>;
     removeCoverPhoto: (id: string) => Promise<any>;
+    sendArticleCard: (jid: string, card: import("../Types").ArticleCardOptions) => Promise<import("../Types").WAMessage | undefined>;
     sendMessageAck: (node: BinaryNode, errorCode?: number) => Promise<void>;
     sendRetryRequest: (node: BinaryNode, forceIncludeKeys?: boolean) => Promise<void>;
     rejectCall: (callId: string, callFrom: string) => Promise<void>;
-    fetchMessageHistory: (count: number, oldestMsgKey: WAMessageKey, oldestMsgTimestamp: number | Long) => Promise<string>;
+    acceptCall: (callId: string, callFrom: string) => Promise<void>;
+    terminateCall: (callId: string, callFrom: string) => Promise<void>;
+    fetchMessageHistory: (count: number, oldestMsgKey: WAMessageKey, oldestMsgTimestamp: number | import("long").default) => Promise<string>;
     requestPlaceholderResend: (messageKey: WAMessageKey, msgData?: Partial<import("../Types").WAMessage>) => Promise<string | undefined>;
     messageRetryManager: import("../Utils").MessageRetryManager | null;
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList }: import("../Types").MessageRelayOptions) => Promise<string>;
+    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, isSecret, protected: protectedSend, me: meOnly }: import("../Types").MessageRelayOptions) => Promise<string>;
+    sendPollVote: (jid: string, pollCreationMessageKey: WAMessageKey, options: string | string[], pollInfo: {
+        messageSecret: Uint8Array;
+        creatorJid?: string;
+    }) => Promise<import("../Types").WAMessage>;
+    pinMessage: (jid: string, key: WAMessageKey, duration?: 86400 | 604800 | 2592000) => Promise<import("../Types").WAMessage>;
+    unpinMessage: (jid: string, key: WAMessageKey) => Promise<import("../Types").WAMessage>;
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../Types").MessageReceiptType) => Promise<void>;
     sendReceipts: (keys: WAMessageKey[], type: import("../Types").MessageReceiptType) => Promise<void>;
     readMessages: (keys: WAMessageKey[]) => Promise<void>;
@@ -81,6 +90,8 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         [_: string]: string;
     }>;
     sendPeerDataOperationMessage: (pdoMessage: proto.Message.IPeerDataOperationRequestMessage) => Promise<string>;
+    sendPeerMessage: (protocolMessage: proto.IMessage["protocolMessage"]) => Promise<string>;
+    requestAppStateSyncKey: (keyIds: string[]) => Promise<string>;
     createParticipantNodes: (recipientJids: string[], message: proto.IMessage, extraAttrs?: BinaryNode["attrs"], dsmMessage?: proto.IMessage) => Promise<{
         nodes: BinaryNode[];
         shouldIncludeDeviceIdentity: boolean;
@@ -89,10 +100,225 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         jid: string;
     })[]>;
     updateMemberLabel: (jid: string, memberLabel: string) => Promise<string>;
+    setChatTheme: (jid: string, theme: string | proto.Message.IChatThemeSetting, options?: import("../Types").MessageRelayOptions) => Promise<string>;
+    setChatThemeColor: (jid: string, colorOptions?: import("../Types").ChatThemeColorOptions, options?: import("../Types").MessageRelayOptions) => Promise<string>;
+    clearChatTheme: (jid: string, options?: import("../Types").MessageRelayOptions) => Promise<string>;
+    setChatWallpaper: (jid: string, image: Buffer | {
+        url: string;
+    } | proto.Message.IChatCustomImageWallpaper, options?: import("../Types").ChatWallpaperOptions & import("../Types").MessageRelayOptions) => Promise<string>;
     toxicHandler: import("./groupStatus.js").ToxicHandler;
+    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../WABinary").JidWithDevice[]>;
+    devicesMutex: {
+        mutex<T>(code: () => Promise<T> | T): Promise<T>;
+    };
     sendStatusMention: (content: Record<string, any>, jids?: string[]) => Promise<import("../Types").WAMessage>;
+    sendGroupStatus: (jid: string, content: import("../Types").AnyMessageContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<import("../Types").WAMessage>;
+    deleteGroupStatus: (jid: string, key: {
+        id: string;
+        participant?: string;
+        fromMe?: boolean;
+    }) => Promise<void>;
+    getPNForLID: (lid: string) => Promise<string | null>;
+    getPNsForLIDs: (lids: string[]) => Promise<import("../Types").LIDMapping[] | null>;
+    getLIDForPN: (pn: string) => Promise<string | null>;
+    getLIDsForPNs: (pns: string[]) => Promise<import("../Types").LIDMapping[] | null>;
+    deleteMessage: (jid: string, key: WAMessageKey) => Promise<import("../Types").WAMessage>;
+    requestPayment: (jid: string, options: import("../Types").RequestPaymentOptions) => Promise<import("../Types").PaymentResult>;
+    sendPayment: (jid: string, options: import("../Types").SendPaymentOptions) => Promise<import("../Types").PaymentResult>;
+    declinePaymentRequest: (jid: string, key: WAMessageKey) => Promise<import("../Types").PaymentResult>;
+    cancelPaymentRequest: (jid: string, key: WAMessageKey) => Promise<import("../Types").PaymentResult>;
+    sendPaymentInvite: (jid: string, options?: import("../Types").PaymentInviteOptions) => Promise<import("../Types").PaymentResult>;
+    sendStickerPack: (jid: string, pack: import("../Types").StickerPack) => Promise<import("../Types").StickerPackResult>;
+    reportSpam: {
+        (jid: string, options?: import("../Types").SpamReportOptions): ReturnType<typeof import("./report.js").reportTarget>;
+        (messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions): ReturnType<typeof import("./report.js").reportSpam>;
+    };
+    reportTarget: (jid: string, options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportTargetResult>;
+    reportContact: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    reportGroup: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    reportStatus: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    reportNewsletter: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    reportChannelStatus: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    reportEvent: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    reportAndBlock: (jid: string, messages: import("../Types").WAMessage[], options?: import("../Types").SpamReportOptions) => Promise<import("../Types").SpamReportResult[]>;
+    SPAM_FLOWS: {
+        readonly CHAT: "chat";
+        readonly MESSAGE_MENU: "message_menu";
+        readonly OVERFLOW_MENU: "overflow_menu_report";
+        readonly ACCOUNT_INFO: "account_info_report";
+        readonly ONE_TO_ONE_SPAM_BANNER: "1_1_spam_banner_report";
+        readonly GROUP_INFO: "group_info_report";
+        readonly GROUP_SPAM_BANNER: "group_spam_banner_report";
+        readonly STATUS_POST: "status_post_report";
+        readonly NEWSLETTER_INFO: "newsletter_info_report";
+        readonly WAMO_CHANNEL: "wamo_channel_report";
+        readonly CHANNEL_STATUS: "channel_status_report";
+        readonly EVENT_INFO: "event_info_report";
+        readonly EVENT_HOME: "event_home_report";
+        readonly ACCOUNT_INFO_REPORT_AS_GUEST_USER: "account_info_report_as_guest_user";
+        readonly ALBUM_MEDIA_MENU_REPORT: "album_media_menu_report";
+        readonly CALL_DETAIL_OVERFLOW_REPORT: "call_detail_overflow_report";
+        readonly CALL_DETAIL_SAFETY_TOOLS_REPORT: "call_detail_safety_tools_report";
+        readonly CALL_SPAM_DIALOG_REPORT: "call_spam_dialog_report";
+        readonly CHAT_FMX_CARD_REPORT_AS_GUEST_USER: "chat_fmx_card_report_as_guest_user";
+        readonly CHAT_FMX_CARD_SAFETY_TOOLS_REPORT: "chat_fmx_card_safety_tools_report";
+        readonly CHAT_FMX_CARD_SAFETY_TOOLS_REPORT_SUSPICIOUS: "chat_fmx_card_safety_tools_report_suspicious";
+        readonly CHAT_LIST_SWIPE_DELETE_REPORT_UPSELL: "chat_list_swipe_delete_report_upsell";
+        readonly CHAT_THEME_SCREEN_OVERFLOW_MENU_REPORT: "chat_theme_screen_overflow_menu_report";
+        readonly DEPENDANT_CHAT_REQUEST_BANNER_DECLINE_REPORT_UPSELL: "dependant_chat_request_banner_decline_report_upsell";
+        readonly EXTENSION_MENU_REPORT: "extension_menu_report";
+        readonly GROUP_CHATLIST_LEAVE_REPORT_UPSELL: "group_chatlist_leave_report_upsell";
+        readonly GROUP_CHATLIST_SWIPE_LEAVE_REPORT_UPSELL: "group_chatlist_swipe_leave_report_upsell";
+        readonly GROUP_INFO_LEAVE_REPORT_UPSELL: "group_info_leave_report_upsell";
+        readonly GROUP_OVERFLOW_MENU_LEAVE_REPORT_UPSELL: "group_overflow_menu_leave_report_upsell";
+        readonly GUEST_CALL_PARTICIPANT_REPORT: "guest_call_participant_report";
+        readonly GUEST_CALL_REPORT: "guest_call_report";
+        readonly IAB_MENU_REPORT: "iab_menu_report";
+        readonly LEFT_GROUP_SPAM_BANNER_REPORT: "left_group_spam_banner_report";
+        readonly NEWSLETTER_QUESTION_RESPONSE_REPORT: "newsletter_question_response_report";
+        readonly OVERFLOW_MENU_COMMUNITY_REPORT: "overflow_menu_community_report";
+        readonly PAYMENT_TRANSACTION_REPORT: "payment_transaction_report";
+        readonly USER_INITIATED_CHAT_FMX_CARD_SAFETY_TOOLS_REPORT: "user_initiated_chat_fmx_card_safety_tools_report";
+        readonly USER_INITIATED_CHAT_SUSPICIOUS_BANNER_SAFETY_TOOLS_REPORT: "user_initiated_chat_suspicious_banner_safety_tools_report";
+        readonly ACCOUNT_INFO_SCREEN: "account_info";
+        readonly GROUP_INFO_SCREEN: "group_info";
+        readonly OVERFLOW_MENU_SCREEN: "overflow_menu";
+        readonly CALL_LOG: "call_log";
+        readonly MEDIA_VIEWER: "media_viewer";
+        readonly COMMUNITY_HOME: "community_home";
+        readonly ENT_CLIENT: "ent_client";
+        readonly FRX: "frx";
+        readonly STATUS_QUESTION_ANSWER: "status_question_answer";
+        readonly VIEW_ONCE_VIEWER: "view_once_viewer";
+        readonly COMMENT_ACTIONS_BOTTOM_SHEET: "comment_actions_bottom_sheet";
+        readonly Chat: "chat";
+        readonly MessageMenu: "message_menu";
+        readonly OverflowMenuReport: "overflow_menu_report";
+        readonly AccountInfoReport: "account_info_report";
+        readonly ContactInfo: "account_info_report";
+        readonly ChatInfoReport: "account_info_report";
+        readonly OneToOneSpamBannerReport: "1_1_spam_banner_report";
+        readonly GroupInfoReport: "group_info_report";
+        readonly GroupSpamBannerReport: "group_spam_banner_report";
+        readonly StatusPostReport: "status_post_report";
+        readonly StatusReport: "status_post_report";
+        readonly NewsletterInfoReport: "newsletter_info_report";
+        readonly WamoChannelReport: "wamo_channel_report";
+        readonly ChannelStatusReport: "channel_status_report";
+        readonly EventInfoReport: "event_info_report";
+        readonly EventHomeReport: "event_home_report";
+    };
+    SPAM_REPORT_REASONS: {
+        readonly NO_LONGER_INTERESTED: 1;
+        readonly NO_SIGN_UP: 2;
+        readonly SPAM: 3;
+        readonly OFFENSIVE_MESSAGES: 4;
+        readonly OTP_DID_NOT_REQUEST: 5;
+        readonly SCAM_OR_FRAUD: 6;
+    };
+    sendChannelStatus: (jid: string, content: import("../Types").AnyMessageContent, options?: import("./channelStatus.js").ChannelStatusOptions) => Promise<import("./channelStatus.js").ChannelStatusSent>;
     updateMediaMessage: (message: import("../Types").WAMessage) => Promise<import("../Types").WAMessage>;
-    sendMessage: (jid: string, content: import("../Types").AnyMessageContent, options?: import("../Types").MiscMessageGenerationOptions) => Promise<string | import("../Types").WAMessage | undefined>;
+    sendRichHtml: (jid: string, content: string | Record<string, any>, options?: import("../Types").MiscMessageGenerationOptions) => Promise<import("../Types").WAMessage>;
+    sendRichHtmlMessage: (jid: string, content: string | Record<string, any>, options?: import("../Types").MiscMessageGenerationOptions) => Promise<import("../Types").WAMessage>;
+    sendMessage: (jid: string, content: import("../Types").AnyMessageContent, options?: import("../Types").MiscMessageGenerationOptions) => Promise<import("../Types").WAMessage | undefined>;
+    sendMetaAI: (text: string, opts?: any) => Promise<string>;
+    sendInteractive: (jid: string, text: string, options?: {
+        title?: string;
+        subtitle?: string;
+        footer?: string;
+        buttonName?: string;
+        quoted?: import("../Types").WAMessage;
+    }) => Promise<string>;
+    inappsignup: (jid: string, text: string, options?: {
+        title?: string;
+        subtitle?: string;
+        footer?: string;
+        buttonName?: string;
+        quoted?: import("../Types").WAMessage;
+    }) => Promise<string>;
+    inapp_signup: (jid: string, text: string, options?: {
+        title?: string;
+        subtitle?: string;
+        footer?: string;
+        buttonName?: string;
+        quoted?: import("../Types").WAMessage;
+    }) => Promise<string>;
+    richMenu: (target: string, content?: {
+        header?: {
+            disclaimer?: boolean;
+            disclaimerText?: string;
+            image?: {
+                url?: string;
+                inline?: boolean;
+                mime_type?: string;
+                width?: number;
+                height?: number;
+            };
+            title?: string;
+        };
+        body?: {
+            cards?: Array<{
+                title?: string;
+                buttons?: string[];
+                toast?: string;
+            }>;
+            buttons?: string[];
+            title?: string;
+            toast?: string;
+            carousel?: boolean;
+            row?: boolean;
+        };
+        footer?: {
+            text?: string;
+            url?: string;
+            image?: {
+                url?: string;
+                mime_type?: string;
+                width?: number;
+                height?: number;
+            };
+        };
+        contextInfo?: proto.IContextInfo;
+    }) => Promise<import("../Types").WAMessage>;
+    sendHtml: (jid: string, html?: string) => Promise<import("../Types").WAMessage>;
+    checkUsername: (username: string, includeSuggestions?: boolean, sessionId?: string) => Promise<import("./username.js").UsernameCheckResult>;
+    checkUsernameMulti: (usernames: string[]) => Promise<unknown>;
+    setUsername: (username: string, options?: import("./username.js").SetUsernameOptions) => Promise<unknown>;
+    deleteUsername: () => Promise<unknown>;
+    getMyUsername: () => Promise<string | null>;
+    getUsernameRecommendations: (source?: import("./username.js").UsernameSource | null) => Promise<unknown>;
+    setUsernamePin: (pin: string | null) => Promise<unknown>;
+    findUserByUsername: (username: string, pin?: string) => Promise<{
+        jid: string;
+        contact: boolean;
+    } | null>;
+    fetchContactUsernames: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[]>;
+    setUsernameQueryIds: (ids: Partial<import("./username.js").UsernameQueryIds>) => {
+        CHECK: string;
+        CHECK_MULTI: string;
+        SET: string;
+        GET: string;
+        GET_RECOMMENDATIONS: string;
+        PIN_SET: string;
+    };
+    USERNAME_QUERY_IDS: {
+        CHECK: string;
+        CHECK_MULTI: string;
+        SET: string;
+        GET: string;
+        GET_RECOMMENDATIONS: string;
+        PIN_SET: string;
+    };
+    USERNAME_CHECK_RESULT: {
+        readonly SUCCESS: "SUCCESS";
+        readonly INVALID: "INVALID";
+    };
+    USERNAME_SOURCE: {
+        readonly FB: "FB";
+        readonly IG: "IG";
+        readonly USER_INPUT: "USER_INPUT";
+        readonly SUGGESTION: "SUGGESTION";
+    };
     newsletterCreate: (name: string, description?: string) => Promise<import("../Types").NewsletterMetadata>;
     newsletterUpdate: (jid: string, updates: import("../Types").NewsletterUpdate) => Promise<unknown>;
     newsletterSubscribers: (jid: string) => Promise<{
@@ -175,14 +401,12 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
-    updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, dimensions?: {
-        width: number;
-        height: number;
-    }) => Promise<void>;
+    updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, options?: import("../Utils").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
     updateProfileName: (name: string) => Promise<void>;
     updateBlockStatus: (jid: string, action: "block" | "unblock") => Promise<void>;
+    reportInteropSpam: (jid: string, spamFlow?: string) => Promise<void>;
     updateDisableLinkPreviewsPrivacy: (isPreviewsDisabled: boolean) => Promise<void>;
     updateCallPrivacy: (value: import("../Types").WAPrivacyCallValue) => Promise<void>;
     updateMessagesPrivacy: (value: import("../Types").WAPrivacyMessagesValue) => Promise<void>;
@@ -196,6 +420,15 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     getBusinessProfile: (jid: string) => Promise<import("../Types").WABusinessProfile | void>;
     resyncAppState: (collections: readonly ("critical_unblock_low" | "regular_high" | "regular_low" | "critical_block" | "regular")[], isInitialSync: boolean) => Promise<void>;
     chatModify: (mod: import("../Types").ChatModification, jid: string) => Promise<void>;
+    archiveChat: (jid: string, archive: boolean, lastMessages: any[]) => Promise<void>;
+    clearChat: (jid: string, lastMessages: any[], options?: {
+        deleteStarred?: boolean;
+    }) => Promise<void>;
+    deleteMessageForMe: (jid: string, key: WAMessageKey, timestamp: number, deleteMedia?: boolean) => Promise<void>;
+    deleteChat: (jid: string, lastMessages: any[]) => Promise<void>;
+    pinChat: (jid: string, pin: boolean) => Promise<void>;
+    muteChat: (jid: string, mute: number | null) => Promise<void>;
+    markChatRead: (jid: string, markRead: boolean, lastMessages: any[]) => Promise<void>;
     cleanDirtyBits: (type: "account_sync" | "groups", fromTimestamp?: number | string) => Promise<void>;
     addOrEditContact: (jid: string, contact: proto.SyncActionValue.IContactAction) => Promise<void>;
     removeContact: (jid: string) => Promise<void>;
@@ -218,6 +451,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         createBufferedFunction<A extends any[], T>(work: (...args: A) => Promise<T>): (...args: A) => Promise<T>;
         flush(): boolean;
         isBuffering(): boolean;
+        destroy(): void;
     };
     authState: {
         creds: import("../Types").AuthenticationCreds;
@@ -233,8 +467,9 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     sendNode: (frame: BinaryNode) => Promise<void>;
     logout: (msg?: string) => Promise<void>;
     end: (error: Error | undefined) => Promise<void>;
-    onUnexpectedError: (err: Error | Boom, msg: string) => void;
-    uploadPreKeys: (count?: number, retryCount?: number) => Promise<void>;
+    registerSocketEndHandler: (handler: (error: Error | undefined) => void | Promise<void>) => void;
+    onUnexpectedError: (err: Error | import("@hapi/boom").Boom, msg: string) => void;
+    uploadPreKeys: (count?: number) => Promise<void>;
     uploadPreKeysToServerIfRequired: () => Promise<void>;
     digestKeyBundle: () => Promise<void>;
     rotateSignedPreKey: () => Promise<void>;
@@ -249,6 +484,27 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         jid: string;
         exists: boolean;
     }[] | undefined>;
+    fetchAccountReachoutTimelock: () => Promise<import("../Types").ReachoutTimelockState>;
+    fetchNewChatMessageCap: () => Promise<import("../Types").NewChatMessageCapInfo>;
+    offlineResume: {
+        attachQueue(q: {
+            pendingCount: number;
+            receivedCount: number;
+            processedCount: number;
+            failedCount: number;
+            isIdle: () => boolean;
+            waitForIdle: () => Promise<void>;
+            onStanzaProcessed?: (fn: () => void) => () => void;
+        }): void;
+        begin(): void;
+        handlePreview(count: number | string | undefined): void;
+        noteReceived(): void;
+        handleTerminal(count: number | string | undefined): void;
+        isActive(): boolean;
+        isFinalized(): boolean;
+        metrics: () => import("../Utils").OfflineResumeMetrics;
+        dispose(): void;
+    };
 };
 export declare const extractCommunityMetadata: (result: BinaryNode) => GroupMetadata;
 //# sourceMappingURL=communities.d.ts.map

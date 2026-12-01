@@ -23,6 +23,10 @@ type EncryptGroupMessageOpts = {
     data: Uint8Array;
     meId: string;
 };
+type GetSenderKeyDistributionMessageOpts = {
+    group: string;
+    meId: string;
+};
 type PreKey = {
     keyId: number;
     publicKey: Uint8Array;
@@ -52,6 +56,12 @@ export type SignalRepository = {
         senderKeyDistributionMessage: Uint8Array;
         ciphertext: Uint8Array;
     }>;
+    getSenderKeyDistributionMessage(opts: GetSenderKeyDistributionMessageOpts): Promise<Uint8Array>;
+    hasSenderKey(opts: GetSenderKeyDistributionMessageOpts): Promise<boolean>;
+    getSessionInfo(jid: string): Promise<{
+        baseKey: Uint8Array;
+        registrationId: number;
+    } | null>;
     injectE2ESession(opts: E2ESessionOpts): Promise<void>;
     validateSession(jid: string): Promise<{
         exists: boolean;
@@ -71,6 +81,7 @@ export type SignalRepository = {
 };
 export interface SignalRepositoryWithLIDStore extends SignalRepository {
     lidMapping: LIDMappingStore;
+    close?: () => void;
 }
 export {};
 //# sourceMappingURL=Signal.d.ts.map

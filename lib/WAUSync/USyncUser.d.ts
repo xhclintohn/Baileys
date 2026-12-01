@@ -6,6 +6,7 @@ export declare class USyncUser {
     usernameKey?: string;
     type?: string;
     personaId?: string;
+    pictureId?: string;
     withId(id: string): this;
     withLid(lid: string): this;
     withPhone(phone: string): this;
@@ -13,5 +14,6 @@ export declare class USyncUser {
     withUsernameKey(usernameKey: string): this;
     withType(type: string): this;
     withPersonaId(personaId: string): this;
+    withPictureId(pictureId: string): this;
 }
 //# sourceMappingURL=USyncUser.d.ts.map

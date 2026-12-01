@@ -1,3 +1,4 @@
+import { type Transform } from 'stream';
 import { proto } from '../../WAProto/index.js';
 import type { AnyMediaMessageContent, AnyMessageContent, MessageContentGenerationOptions, MessageGenerationOptions, MessageGenerationOptionsFromContent, MessageUserReceipt, WAMessage, WAMessageContent, WAMessageKey } from '../Types/index.js';
 import type { ILogger } from './logger.js';
@@ -13,7 +14,9 @@ export declare const generateWAMessageContent: (message: AnyMessageContent, opti
 export declare const generateWAMessageFromContent: (jid: string, message: WAMessageContent, options: MessageGenerationOptionsFromContent) => WAMessage;
 export declare const generateWAMessage: (jid: string, content: AnyMessageContent, options: MessageGenerationOptions) => Promise<WAMessage>;
 export declare const getContentType: (content: proto.IMessage | undefined) => keyof proto.IMessage | undefined;
+export declare const FUTURE_PROOF_MESSAGE_KEYS: readonly ["acp2SettingMessage", "associatedChildMessage", "audioStickerMessage", "botForwardedMessage", "botGroupParticipantMessage", "botInvokeMessage", "botPlatformRegistrationSuccessMessage", "botTaskMessage", "documentWithCaptionMessage", "editedMessage", "ephemeralMessage", "eventCoverImage", "groupMentionedMessage", "groupStatusMentionMessage", "groupStatusMessage", "groupStatusMessageV2", "limitSharingMessage", "lottieStickerMessage", "newsletterAdminProfileMessage", "newsletterAdminProfileMessageV2", "newsletterAdminProfileStatusMessage", "newsletterScheduledMessage", "pollCreationMessageV4", "pollCreationOptionImageMessage", "questionMessage", "questionReplyMessage", "spoilerMessage", "statusAddYours", "statusMentionMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension"];
 export declare const normalizeMessageContent: (content: WAMessageContent | null | undefined) => WAMessageContent | undefined;
+export declare const isViewOnceMessage: (content: WAMessageContent | null | undefined) => boolean;
 export declare const extractMessageContent: (content: WAMessageContent | undefined | null) => WAMessageContent | undefined;
 export declare const getDevice: (id: string) => "web" | "unknown" | "android" | "ios" | "desktop";
 export declare const updateMessageWithReceipt: (msg: Pick<WAMessage, "userReceipt">, receipt: MessageUserReceipt) => void;
@@ -39,7 +42,49 @@ type DownloadMediaMessageContext = {
     reuploadRequest: (msg: WAMessage) => Promise<WAMessage>;
     logger: ILogger;
 };
-export declare const downloadMediaMessage: <Type extends "buffer" | "stream">(message: WAMessage, type: Type, options: MediaDownloadOptions, ctx?: DownloadMediaMessageContext) => Promise<Type extends "buffer" ? Buffer : Transform>;
+export declare const downloadMediaMessage: <Type extends "buffer" | "stream">(message: WAMessage, type: Type, options: MediaDownloadOptions, ctx?: DownloadMediaMessageContext) => Promise<Type extends "buffer" ? Buffer<ArrayBufferLike> : Transform>;
 export declare const assertMediaContent: (content: proto.IMessage | null | undefined) => proto.Message.IVideoMessage | proto.Message.IImageMessage | proto.Message.IAudioMessage | proto.Message.IDocumentMessage | proto.Message.IStickerMessage;
+export type RichHtmlTab = {
+    id?: string;
+    tab_header?: string;
+    title?: string;
+    html?: string;
+    payload?: string;
+    url?: string;
+    trustedSources?: string[];
+};
+export type RichHtmlContent = {
+    html?: string;
+    title?: string;
+    tabHeader?: string;
+    trustedSources?: string[];
+    tabs?: RichHtmlTab[];
+    url?: string;
+    rich?: boolean;
+    richHtml?: boolean;
+    responseId?: string;
+    contextInfo?: any;
+    messageContextInfo?: any;
+    botRenderingConfigMetadata?: any;
+};
+export declare const BOT_HTML_RENDERING_CONFIG: {
+    bloksVersioningId: string;
+    pixelDensity: number;
+};
+export declare const generateBotHtmlResponse: (content: string | RichHtmlContent, options?: Record<string, any>) => {
+    messageContextInfo: any;
+    botForwardedMessage: {
+        message: {
+            richResponseMessage: {
+                submessages: any[];
+                messageType: number;
+                unifiedResponse: {
+                    data: string;
+                };
+            };
+        };
+    };
+};
+export declare const applyBotForwardedWrapper: (message: any) => any;
 export {};
 //# sourceMappingURL=messages.d.ts.map

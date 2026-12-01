@@ -1,5 +1,4 @@
 import type { proto } from '../../WAProto/index.js';
-export declare function sendHtml(sockOrJid: any, jidOrHtml: any, htmlOrOpts?: any, maybeOpts?: any): Promise<any>;
 export type MarkdownTableOptions = {
     title?: string;
 };
