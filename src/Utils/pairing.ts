@@ -178,7 +178,18 @@ export const startPairing = async (number: string, options: PairingOptions = {})
 						if (finished) return
 						const statusCode = (lastDisconnect?.error as { output?: { statusCode?: number }; statusCode?: number } | undefined)?.output?.statusCode
 							|| (lastDisconnect?.error as { statusCode?: number } | undefined)?.statusCode
-						if (statusCode === 401) return fail(new Error('Logged out. Please try again.'))
+						if (statusCode === 401) {
+							let pairedOnDisk = false
+							try {
+								const credsPath = join(authDir, 'creds.json')
+								if (existsSync(credsPath)) {
+									const diskCreds = JSON.parse(readFileSync(credsPath, 'utf8'))
+									pairedOnDisk = !!(diskCreds.me || diskCreds.registered)
+								}
+							} catch {}
+							if (!pairedOnDisk && !codeSent) return fail(new Error('Logged out. Please try again.'))
+							if (!pairedOnDisk && reconnectAttempts >= 2) return fail(new Error('Logged out. Please try again.'))
+						}
 						reconnectAttempts++
 						if (reconnectAttempts > 6) return fail(new Error('Connection lost. Please try again.'))
 						const wait = statusCode === 515 ? 1000 : Math.min(3000 * Math.pow(1.5, reconnectAttempts - 1), 15000)
