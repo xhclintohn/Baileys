@@ -224,6 +224,10 @@ export function bindWaitForEvent<T extends keyof BaileysEventMap>(ev: BaileysEve
 export const bindWaitForConnectionUpdate = (ev: BaileysEventEmitter) => bindWaitForEvent(ev, 'connection.update')
 
 export const fetchLatestBaileysVersion = async (options: RequestInit = {}) => {
+	const live = await fetchLatestWaWebVersion(options)
+	if (live.isLatest) {
+		return live
+	}
 	const URL = 'https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts'
 	try {
 		const response = await fetch(URL, {
