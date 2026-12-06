@@ -207,6 +207,7 @@ export type AnyMediaMessageContent = (
                         isAiSticker?: boolean
                         isAvatar?: boolean
                         isLottie?: boolean
+                        premium?: number
                         accessibilityLabel?: string
           } & WithDimensions)
         | ({
