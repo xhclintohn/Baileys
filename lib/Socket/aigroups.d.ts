@@ -130,6 +130,7 @@ export declare const makeAIGroupsSocket: (config: SocketConfig) => {
     };
     sendStatusMention: (content: Record<string, any>, jids?: string[]) => Promise<import("..").WAMessage>;
     sendGroupStatus: (jid: string, content: import("..").AnyMessageContent, options?: import("./groupStatus").GroupStatusOptions) => Promise<import("..").WAMessage>;
+    sendGroupMusicStatus: (jid: string, content: import("./groupStatus").GroupMusicStatusContent, options?: import("./groupStatus").GroupStatusOptions) => Promise<import("..").WAMessage>;
     deleteGroupStatus: (jid: string, key: {
         id: string;
         participant?: string;

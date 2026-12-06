@@ -113,6 +113,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     };
     sendStatusMention: (content: Record<string, any>, jids?: string[]) => Promise<import("../Types").WAMessage>;
     sendGroupStatus: (jid: string, content: import("../Types").AnyMessageContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<import("../Types").WAMessage>;
+    sendGroupMusicStatus: (jid: string, content: import("./groupStatus.js").GroupMusicStatusContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<import("../Types").WAMessage>;
     deleteGroupStatus: (jid: string, key: {
         id: string;
         participant?: string;

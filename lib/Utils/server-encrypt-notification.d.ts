@@ -20,7 +20,7 @@ export type ServerEncryptNotificationResult = {
 };
 export type ServerEncryptNotificationContext = {
     query: (node: BinaryNode) => Promise<unknown>;
-    uploadPreKeys: () => Promise<void>;
+    uploadPreKeys: (count?: number) => Promise<void>;
     inFlightPreKeyLow: Set<string>;
     logger: ILogger;
 };

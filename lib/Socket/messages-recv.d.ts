@@ -55,6 +55,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     };
     sendStatusMention: (content: Record<string, any>, jids?: string[]) => Promise<WAMessage>;
     sendGroupStatus: (jid: string, content: import("../Types").AnyMessageContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<WAMessage>;
+    sendGroupMusicStatus: (jid: string, content: import("./groupStatus.js").GroupMusicStatusContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<WAMessage>;
     deleteGroupStatus: (jid: string, key: {
         id: string;
         participant?: string;

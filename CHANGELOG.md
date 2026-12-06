@@ -1,3 +1,22 @@
+# 1.9.5 (2026-12-07)
+
+### Features
+- **Group music status** — new `sock.sendGroupMusicStatus(jid, { video, caption, music })` posts a group status video with an embedded music track, the way the official app does with its music sticker: the song's title, artist and artwork ride inside the video as an embedded-music annotation plus a MUSIC status attribution, so the group status shows the player UI and the song info.
+- **Premium stickers** — sticker content now accepts `premium: 1`, which sets the premium flag on the outgoing sticker so WhatsApp treats it as a premium (animated Lottie) sticker. Works with `application/was` Lottie sticker payloads.
+
+### Fixes
+- **Status reactions actually land now** — reacting to a contact's status silently did nothing: WhatsApp rejects (error 400, no error surfaced) status sends whose sender-key addressing mode does not match the recipient JID form, and sends that mix `@lid` and `@s.whatsapp.net` recipients. Status sends now infer the addressing mode from the recipient list, and reactions filter the recipient list to the same JID form as the reaction key's participant. Auto-like on statuses works again for both LID and phone-number contacts.
+- **Contacts' statuses are received now** — WhatsApp delivers contacts' statuses as top-level `<status>` stanzas, which the socket acked and dropped, so bots never saw them (auto-view/auto-like had nothing to act on) and unacked ones could stall offline delivery. They are now decrypted and emitted as normal `status@broadcast` messages, then acked. Newsletter status stanzas are acked too.
+- **Large-group sends no longer freeze the socket** — participant encryption for group sends ran for every recipient device in one giant `Promise.all`, starving timers and WebSocket I/O on big groups. Encryption now runs in small batches that yield between rounds.
+- **A non-101 WebSocket upgrade no longer hangs the connection** — if the server answered the upgrade with anything other than 101, the socket waited forever instead of failing. It now errors out so reconnect logic can take over.
+- **Busy accounts stop going deaf** — the pre-key pool on the server could sit at ~5 keys for busy accounts, so some senders silently never reached the bot. Refills now top the pool back up to the full count, and overlapping refill requests wait for the in-flight upload and cover only the remainder instead of dropping the request.
+- **Auth transaction storage no longer leaks per socket** — each auth store created its own `AsyncLocalStorage`, leaking heap on multi-socket setups. Stores now share one module-level storage with per-store slots, so transactions stay isolated without the leak.
+
+# 1.9.4 (2026-12-02)
+
+### Fixes
+- **Group status likes are no longer wrapped as group statuses** — everything arriving on the `<status>` channel from a group was wrapped in `groupStatusMessageV2`, including `reactionMessage` likes (reactions to a group status travel the status channel too). Bots moderating group statuses therefore saw a like as a status post by the liker. Reactions, protocol messages, poll votes and event responses are now emitted unwrapped, so only real status content carries the group-status wrapper.
+
 # 1.9.3 (2026-11-30)
 
 ### Fixes

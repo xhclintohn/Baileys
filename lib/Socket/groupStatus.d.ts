@@ -1,7 +1,7 @@
 import { proto } from '../../WAProto/index.js';
 import { type BinaryNode } from '../WABinary/index.js';
 import type { ILogger } from '../Utils/logger.js';
-import type { MediaGenerationOptions, WAMediaUploadFunction, WAUrlInfo } from '../Types/Message.js';
+import type { MediaGenerationOptions, WAMediaUpload, WAMediaUploadFunction, WAUrlInfo } from '../Types/Message.js';
 import type { WAMessage, AnyMessageContent } from '../Types/index.js';
 import type { SocketConfig } from '../Types/Socket.js';
 export type ToxicMessageType = 'PAYMENT' | 'PRODUCT' | 'INTERACTIVE' | 'INTERACTIVE_BUTTONS' | 'ALBUM' | 'EVENT' | 'POLL_RESULT' | 'GROUP_STORY';
@@ -36,6 +36,23 @@ export type GroupStatusDeps = {
     getUrlInfo?: (text: string) => Promise<WAUrlInfo | undefined>;
 };
 export declare const sendGroupStatus: (jid: string, content: AnyMessageContent, deps: GroupStatusDeps, options?: GroupStatusOptions) => Promise<WAMessage>;
+export type GroupMusicStatusMusic = {
+    songId: string;
+    title: string;
+    author: string;
+    artworkDirectPath: string;
+    artworkUrl: string;
+    artworkSha256: Uint8Array;
+    artworkEncSha256: Uint8Array;
+    artworkMediaKey: Uint8Array;
+    durationMs: number;
+};
+export type GroupMusicStatusContent = {
+    video: WAMediaUpload;
+    caption?: string;
+    music: GroupMusicStatusMusic;
+};
+export declare const sendGroupMusicStatus: (jid: string, content: GroupMusicStatusContent, deps: GroupStatusDeps, options?: GroupStatusOptions) => Promise<WAMessage>;
 export type DeleteGroupStatusDeps = {
     sendNode: (node: BinaryNode) => Promise<unknown>;
     signalRepository: {

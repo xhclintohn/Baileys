@@ -67,6 +67,7 @@ type MediaUploadData = {
 	isAiSticker?: boolean
 	isAvatar?: boolean
 	isLottie?: boolean
+	premium?: number
 	accessibilityLabel?: string
 }
 
@@ -112,6 +113,7 @@ const applyStickerFlags = (message: proto.Message, uploadData: MediaUploadData) 
 	if (typeof uploadData.isAiSticker === 'boolean') sticker.isAiSticker = uploadData.isAiSticker
 	if (typeof uploadData.isAvatar === 'boolean') sticker.isAvatar = uploadData.isAvatar
 	if (typeof uploadData.isLottie === 'boolean') sticker.isLottie = uploadData.isLottie
+	if (typeof uploadData.premium === 'number') sticker.premium = uploadData.premium
 	if (typeof uploadData.accessibilityLabel === 'string') sticker.accessibilityLabel = uploadData.accessibilityLabel
 	sticker.stickerSentTs ||= Date.now()
 

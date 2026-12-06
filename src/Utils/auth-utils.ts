@@ -25,6 +25,8 @@ interface TransactionContext {
 	dbQueries: number
 }
 
+const txStorage = new AsyncLocalStorage<Map<symbol, TransactionContext>>()
+
 export function makeCacheableSignalKeyStore(
 	store: SignalKeyStore,
 	logger?: ILogger,
@@ -100,7 +102,7 @@ export const addTransactionCapability = (
 	logger: ILogger,
 	{ maxCommitRetries, delayBetweenTriesMs }: TransactionCapabilityOptions
 ): SignalKeyStoreWithTransaction => {
-	const txStorage = new AsyncLocalStorage<TransactionContext>()
+	const storeToken = Symbol('signalTxStore')
 
 	const keyQueues = new Map<string, PQueue>()
 
@@ -144,8 +146,12 @@ export const addTransactionCapability = (
 		}
 	}
 
+	function getContext(): TransactionContext | undefined {
+		return txStorage.getStore()?.get(storeToken)
+	}
+
 	function isInTransaction(): boolean {
-		return !!txStorage.getStore()
+		return !!getContext()
 	}
 
 	async function commitWithRetry(mutations: SignalDataSet): Promise<void> {
@@ -176,7 +182,7 @@ export const addTransactionCapability = (
 
 	return {
 		get: async (type, ids) => {
-			const ctx = txStorage.getStore()
+			const ctx = getContext()
 
 			if (!ctx) {
 				return state.get(type, ids)
@@ -207,7 +213,7 @@ export const addTransactionCapability = (
 		},
 
 		set: async data => {
-			const ctx = txStorage.getStore()
+			const ctx = getContext()
 
 			if (!ctx) {
 				const types = Object.keys(data)
@@ -250,9 +256,9 @@ export const addTransactionCapability = (
 		isInTransaction,
 
 		transaction: async (work, key) => {
-			const existing = txStorage.getStore()
+			const stores = txStorage.getStore()
 
-			if (existing) {
+			if (stores?.get(storeToken)) {
 				logger.trace('reusing existing transaction context')
 				return work()
 			}
@@ -268,10 +274,13 @@ export const addTransactionCapability = (
 						dbQueries: 0
 					}
 
+					const next = new Map(stores)
+					next.set(storeToken, ctx)
+
 					logger.trace('entering transaction')
 
 					try {
-						const result = await txStorage.run(ctx, work)
+						const result = await txStorage.run(next, work)
 
 						await commitWithRetry(ctx.mutations)
 
