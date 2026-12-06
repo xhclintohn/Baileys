@@ -1,6 +1,7 @@
 import { MIN_PREKEY_COUNT } from '../Defaults'
 import { type BinaryNode, getBinaryNodeChild, S_WHATSAPP_NET } from '../WABinary'
 import type { ILogger } from './logger'
+import { getPreKeyRefillCount } from './signal'
 
 export type ServerEncryptNotificationResult =
 	| { action: 'in_flight' }
@@ -13,7 +14,7 @@ export type ServerEncryptNotificationResult =
 
 export type ServerEncryptNotificationContext = {
 	query: (node: BinaryNode) => Promise<unknown>
-	uploadPreKeys: () => Promise<void>
+	uploadPreKeys: (count?: number) => Promise<void>
 	inFlightPreKeyLow: Set<string>
 	logger: ILogger
 }
@@ -43,7 +44,7 @@ export async function handleServerEncryptNotification(
 			if (stanzaId) inFlightPreKeyLow.add(stanzaId)
 
 			try {
-				await uploadPreKeys()
+				await uploadPreKeys(getPreKeyRefillCount(count))
 			} finally {
 				if (stanzaId) inFlightPreKeyLow.delete(stanzaId)
 			}

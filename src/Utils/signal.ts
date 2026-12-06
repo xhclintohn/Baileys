@@ -1,4 +1,4 @@
-import { KEY_BUNDLE_TYPE } from '../Defaults'
+import { INITIAL_PREKEY_COUNT, KEY_BUNDLE_TYPE, MIN_PREKEY_COUNT } from '../Defaults'
 import type { SignalRepositoryWithLIDStore } from '../Types'
 import type {
 	AuthenticationCreds,
@@ -226,6 +226,14 @@ export const getNextPreKeys = async ({ creds, keys }: AuthenticationState, count
 	const preKeys = await getPreKeys(keys, preKeysRange[0], preKeysRange[0] + preKeysRange[1])
 
 	return { update, preKeys }
+}
+
+export const getPreKeyRefillCount = (serverCount: number) => {
+	if (!Number.isInteger(serverCount)) {
+		return MIN_PREKEY_COUNT
+	}
+
+	return Math.max(INITIAL_PREKEY_COUNT - Math.max(serverCount, 0), MIN_PREKEY_COUNT)
 }
 
 export const getNextPreKeysNode = async (state: AuthenticationState, count: number) => {
