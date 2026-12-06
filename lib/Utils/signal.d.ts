@@ -36,6 +36,7 @@ export declare const getNextPreKeys: ({ creds, keys }: AuthenticationState, coun
         [id: string]: KeyPair;
     };
 }>;
+export declare const getPreKeyRefillCount: (serverCount: number) => number;
 export declare const getNextPreKeysNode: (state: AuthenticationState, count: number) => Promise<{
     update: Partial<AuthenticationCreds>;
     node: BinaryNode;
