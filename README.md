@@ -89,7 +89,10 @@ A quick tour of what you get out of the box
 <details>
 <summary>Click to see all features</summary>
 
-- **Modern & Fast** — Latest WA version `[2,3000,1054660005]`, optimised pre-key upload (812 keys)
+- **Modern & Fast** — Latest WA version `[2,3000,1056658690]`, optimised pre-key upload (812 keys)
+- **Group Music Status** — `sendGroupMusicStatus()` posts a group status video with an embedded song (title, artist, artwork) and the official player UI
+- **Premium Stickers** — send stickers with the premium flag (`premium: 1`) for animated Lottie `.was` stickers
+- **Status Reactions** — reactions to contacts' statuses land for both LID and phone-number contacts (addressing mode auto-aligned)
 - **Full LID Identity Resolution** — Bidirectional LIDPN mapping with LRU cache, USync lookup, and persistent storage
 - **Pairing Handler** — `startPairing()` generates a pairing code fast (no artificial delays, capped number check), keeps the code valid across reconnects, and hands you the session ID on connect
 - **Chat Wallpaper** — Set a custom group chat wallpaper/theme image with `CHAT_THEME_SETTING` (encrypted upload + `chat_theme` envelope)
@@ -527,7 +530,7 @@ Generate a WhatsApp pairing code and get a ready-to-use session ID when the user
 <summary>Pairing example</summary>
 
 ```js
-import { startPairing, isPairingActive } from '@whiskeysockets/baileys'
+import { startPairing, isPairingActive } from 'toxic-baileys'
 
 const number = '254712345678'
 
@@ -709,7 +712,7 @@ Use `handleViewOnce` — it watches incoming messages, detects view-once media, 
 > `handleViewOnce` is a toxic-baileys utility — it only exists in this fork.
 
 ```js
-import { handleViewOnce } from '@whiskeysockets/baileys'
+import { handleViewOnce } from 'toxic-baileys'
 
 const handler = handleViewOnce(sock, {
     onViewOnce: async ({ buffer, type, sender, chatJid, via }) => {
