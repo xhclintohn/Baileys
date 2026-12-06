@@ -13,7 +13,7 @@ import {
 } from '../Utils/index.js'
 import { isJidGroup, isPnUser, jidNormalizedUser, STORIES_JID, type BinaryNode } from '../WABinary/index.js'
 import type { ILogger } from '../Utils/logger.js'
-import type { MediaGenerationOptions, WAMediaUploadFunction, WAUrlInfo } from '../Types/Message.js'
+import type { MediaGenerationOptions, WAMediaUpload, WAMediaUploadFunction, WAUrlInfo } from '../Types/Message.js'
 import type { WAMessage, AnyMessageContent } from '../Types/index.js'
 import type { SocketConfig } from '../Types/Socket.js'
 
@@ -697,6 +697,112 @@ export const sendGroupStatus = async (
                         mediaDomainInfo: { mediaKeyDomain: proto.MediaKeyDomain.MEDIA_KEY_DOMAIN_E2EE, e2EeMediaKey: mediaKeyBytes },
                         posterStatusId: crypto.randomBytes(32).toString('base64')
                 }
+        }
+
+        const messageSecret = crypto.randomBytes(32)
+
+        const wrapped = generateWAMessageFromContent(
+                jid,
+                {
+                        messageContextInfo: { messageSecret },
+                        groupStatusMessageV2: {
+                                message: {
+                                        ...inner,
+                                        messageContextInfo: { messageSecret }
+                                }
+                        }
+                },
+                { userJid } as any
+        )
+
+        await relayMessage(jid, wrapped.message!, { messageId: wrapped.key.id! })
+
+        return wrapped
+}
+
+export type GroupMusicStatusMusic = {
+        songId: string
+        title: string
+        author: string
+        artworkDirectPath: string
+        artworkUrl: string
+        artworkSha256: Uint8Array
+        artworkEncSha256: Uint8Array
+        artworkMediaKey: Uint8Array
+        durationMs: number
+}
+
+export type GroupMusicStatusContent = {
+        video: WAMediaUpload
+        caption?: string
+        music: GroupMusicStatusMusic
+}
+
+export const sendGroupMusicStatus = async (
+        jid: string,
+        content: GroupMusicStatusContent,
+        deps: GroupStatusDeps,
+        options: GroupStatusOptions = {}
+): Promise<WAMessage> => {
+        const { relayMessage, waUploadToServer, userJid, userLid, getUrlInfo } = deps
+        const { music, ...videoContent } = content
+
+        const inner = await generateWAMessageContent(videoContent as AnyMessageContent, { ...options, upload: waUploadToServer, getUrlInfo })
+
+        const video = (inner as any).videoMessage
+        if (!video) {
+                throw new Error('sendGroupMusicStatus requires a video')
+        }
+
+        video.annotations = [
+                {
+                        embeddedContent: {
+                                embeddedMusic: {
+                                        songId: music.songId,
+                                        author: music.author,
+                                        title: music.title,
+                                        artistAttribution: '',
+                                        isExplicit: false,
+                                        musicSongStartTimeInMs: 0,
+                                        derivedContentStartTimeInMs: 0,
+                                        overlapDurationInMs: music.durationMs,
+                                        artworkDirectPath: music.artworkDirectPath,
+                                        artworkUrl: music.artworkUrl,
+                                        artworkSha256: music.artworkSha256,
+                                        artworkEncSha256: music.artworkEncSha256,
+                                        artworkMediaKey: music.artworkMediaKey
+                                }
+                        },
+                        embeddedAction: true
+                }
+        ]
+
+        const authorJid = userLid || userJid
+        const mediaKeyBytes = typeof video.mediaKey === 'string' ? Buffer.from(video.mediaKey, 'base64') : video.mediaKey
+        video.contextInfo = {
+                ...(video.contextInfo || {}),
+                mentionedJid: [],
+                groupMentions: [],
+                statusAttributions: [
+                        ...(authorJid ? [{ type: proto.StatusAttribution.Type.GROUP_STATUS, groupStatus: { authorJid } }] : []),
+                        {
+                                type: proto.StatusAttribution.Type.MUSIC,
+                                music: {
+                                        authorName: music.author,
+                                        songId: music.songId,
+                                        title: music.title,
+                                        author: music.author,
+                                        artistAttribution: '',
+                                        isExplicit: false
+                                }
+                        }
+                ],
+                featureEligibilities: { canReceiveMultiReact: true },
+                pairedMediaType: 0,
+                statusSourceType: 1,
+                isGroupStatus: true,
+                mediaDomainInfo: { mediaKeyDomain: proto.MediaKeyDomain.MEDIA_KEY_DOMAIN_E2EE, e2EeMediaKey: mediaKeyBytes },
+                posterStatusId: crypto.randomBytes(32).toString('base64')
         }
 
         const messageSecret = crypto.randomBytes(32)

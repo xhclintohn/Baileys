@@ -108,7 +108,26 @@ import {
 } from './payment.js'
 import { sendStickerPack } from './stickerPack.js'
 import { makeUsernameSocket } from './username'
-import { ToxicHandler, type GroupStatusOptions, sendGroupStatus, deleteGroupStatus } from './groupStatus.js'
+import { ToxicHandler, type GroupMusicStatusContent, type GroupStatusOptions, sendGroupMusicStatus, sendGroupStatus, deleteGroupStatus } from './groupStatus.js'
+
+export const PARTICIPANT_ENCRYPTION_BATCH_SIZE = 10
+
+export async function mapInBatches<T, R>(
+        items: readonly T[],
+        worker: (item: T) => Promise<R>,
+        batchSize = PARTICIPANT_ENCRYPTION_BATCH_SIZE
+): Promise<R[]> {
+        const effectiveBatchSize = Number.isFinite(batchSize) ? Math.max(1, Math.floor(batchSize)) : 1
+        const results: R[] = []
+        for (let i = 0; i < items.length; i += effectiveBatchSize) {
+                const batch = items.slice(i, i + effectiveBatchSize)
+                results.push(...(await Promise.all(batch.map(worker))))
+                if (i + effectiveBatchSize < items.length) {
+                        await new Promise(resolve => setImmediate(resolve))
+                }
+        }
+        return results
+}
 
 export const makeMessagesSocket = (config: SocketConfig) => {
         const {
@@ -721,8 +740,7 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                 const meLid = authState.creds.me?.lid
                 const meLidUser = meLid ? jidDecode(meLid)?.user : null
 
-                const encryptionPromises = (patchedMessages as any).map(
-                        async ({ recipientJid: jid, message: patchedMessage }: any) => {
+                const encryptForRecipient = async ({ recipientJid: jid, message: patchedMessage }: any) => {
                                 try {
                                         if (!jid) return null
 
@@ -770,10 +788,11 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                                         logger.error({ jid, err }, 'Failed to encrypt for recipient')
                                         return null
                                 }
-                        }
-                )
+                }
 
-                const nodes = (await Promise.all(encryptionPromises)).filter(node => node !== null) as BinaryNode[]
+                const nodes = (await mapInBatches(patchedMessages as any, encryptForRecipient)).filter(
+                        node => node !== null
+                ) as BinaryNode[]
 
                 if (recipientJids.length > 0 && nodes.length === 0) {
                         throw new Boom('All encryptions failed', { statusCode: 500 })
@@ -924,7 +943,16 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                                 }
 
                                 if (isStatus && statusJidList) {
-                                        participantsList.push(...statusJidList)
+                                        const rxParticipant = normalizeMessageContent(message)?.reactionMessage?.key?.participant || ''
+                                        if (rxParticipant.endsWith('@lid')) {
+                                                const lidOnly = statusJidList.filter(j => typeof j === 'string' && j.endsWith('@lid'))
+                                                participantsList.push(...(lidOnly.length ? lidOnly : statusJidList))
+                                        } else if (rxParticipant.endsWith('@s.whatsapp.net')) {
+                                                const pnOnly = statusJidList.filter(j => typeof j === 'string' && j.endsWith('@s.whatsapp.net'))
+                                                participantsList.push(...(pnOnly.length ? pnOnly : statusJidList))
+                                        } else {
+                                                participantsList.push(...statusJidList)
+                                        }
                                 }
 
                                 const additionalDevices = await getUSyncDevices(participantsList, !!useUserDevicesCache, false)
@@ -944,7 +972,8 @@ export const makeMessagesSocket = (config: SocketConfig) => {
 
                                 const bytes = encodeWAMessage(patched)
                                 reportingMessage = patched
-                                const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || 'lid'
+                                const inferredStatusMode = isStatus && participantsList.length > 0 && participantsList.every(p => typeof p === 'string' && p.endsWith('@s.whatsapp.net')) ? 'pn' : 'lid'
+                                const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || inferredStatusMode
                                 const groupSenderIdentity = groupAddressingMode === 'lid' && meLid ? meLid : meId
 
                                 const { ciphertext, senderKeyDistributionMessage } = await signalRepository.encryptGroupMessage({
@@ -2117,6 +2146,28 @@ export const makeMessagesSocket = (config: SocketConfig) => {
                 },
                 sendGroupStatus: (jid: string, content: AnyMessageContent, options: GroupStatusOptions = {}) =>
                         sendGroupStatus(
+                                jid,
+                                content,
+                                {
+                                        relayMessage,
+                                        waUploadToServer,
+                                        userJid: authState.creds.me?.id,
+                                        userLid: authState.creds.me?.lid,
+                                        getUrlInfo: text =>
+                                                getUrlInfo(text, {
+                                                        thumbnailWidth: linkPreviewImageThumbnailWidth,
+                                                        fetchOpts: {
+                                                                timeout: 3_000,
+                                                                ...(httpRequestOptions || {})
+                                                        },
+                                                        logger,
+                                                        uploadImage: generateHighQualityLinkPreview ? waUploadToServer : undefined
+                                                })
+                                },
+                                options
+                        ),
+                sendGroupMusicStatus: (jid: string, content: GroupMusicStatusContent, options: GroupStatusOptions = {}) =>
+                        sendGroupMusicStatus(
                                 jid,
                                 content,
                                 {

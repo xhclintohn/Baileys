@@ -37,6 +37,7 @@ import {
         getCallStatusFromNode,
         getHistoryMsg,
         getNextPreKeys,
+        getPreKeyRefillCount,
         getStatusFromReceiptType,
         handleIdentityChange,
         handleServerEncryptNotification,
@@ -51,6 +52,7 @@ import {
         xmppSignedPreKey
 } from '../Utils'
 import { makeMutex } from '../Utils/make-mutex'
+import { normalizeMessageContent } from '../Utils/messages'
 import { makeOfflineNodeProcessor, type MessageType } from '../Utils/offline-node-processor'
 import { buildAckStanza } from '../Utils/stanza-ack'
 import {
@@ -1713,7 +1715,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
                                                                         try {
                                                                                 logger.debug('Uploading pre-keys for error recovery')
-                                                                                await uploadPreKeys(5)
+                                                                                await uploadPreKeys(getPreKeyRefillCount(0))
                                                                                 logger.debug('Waiting for server to process new pre-keys')
                                                                                 await delay(1000)
                                                                         } catch (uploadErr) {
@@ -1936,6 +1938,11 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         ev.buffer()
                         ev.emit('newsletter.status', status)
                         ev.flush()
+                        try {
+                                await sendMessageAck(node)
+                        } catch (error) {
+                                onUnexpectedError(error as Error, 'acking status stanza')
+                        }
                         return
                 }
 
@@ -1964,7 +1971,16 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         }
 
                                         if (!msg.message!.groupStatusMessageV2 && !msg.message!.groupStatusMessage) {
-                                                msg.message = { groupStatusMessageV2: { message: msg.message } }
+                                                const inner = normalizeMessageContent(msg.message!)
+                                                const isNonStatusContent =
+                                                        !!inner &&
+                                                        (!!inner.reactionMessage ||
+                                                                !!inner.protocolMessage ||
+                                                                !!inner.pollUpdateMessage ||
+                                                                !!inner.encEventResponseMessage)
+                                                if (!isNonStatusContent) {
+                                                        msg.message = { groupStatusMessageV2: { message: msg.message } }
+                                                }
                                         }
 
                                         cleanMessage(msg, authState.creds.me!.id, authState.creds.me!.lid!)
@@ -1979,6 +1995,45 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 }
                         } catch (error) {
                                 onUnexpectedError(error as Error, 'handling group status')
+                        }
+                }
+
+                if (node.attrs.from && isJidStatusBroadcast(node.attrs.from)) {
+                        try {
+                                const { fullMessage: msg, decrypt } = decryptMessageNode(
+                                        node,
+                                        authState.creds.me!.id,
+                                        authState.creds.me!.lid || '',
+                                        signalRepository,
+                                        logger
+                                )
+                                let decryptFailed = false
+                                await messageMutex.mutex(async () => {
+                                        await decrypt()
+
+                                        const hasContent =
+                                                !!msg.message &&
+                                                Object.keys(msg.message).some(
+                                                        k => k !== 'senderKeyDistributionMessage' && k !== 'messageContextInfo'
+                                                )
+                                        if (!hasContent) {
+                                                decryptFailed =
+                                                        msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT
+                                                return
+                                        }
+
+                                        cleanMessage(msg, authState.creds.me!.id, authState.creds.me!.lid!)
+                                        await upsertMessage(msg, node.attrs.offline ? 'append' : 'notify')
+                                })
+                                if (decryptFailed) {
+                                        try {
+                                                await sendRetryRequest(node)
+                                        } catch (error) {
+                                                onUnexpectedError(error as Error, 'sending status retry receipt')
+                                        }
+                                }
+                        } catch (error) {
+                                onUnexpectedError(error as Error, 'handling status')
                         }
                 }
 
@@ -2055,8 +2110,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 await processNode('notification', node, 'handling notification', handleNotification)
         })
         // Some accounts now get contacts' statuses as a top-level <status> stanza
-        // instead of <message from="status@broadcast">. It isn't decoded here, but it
-        // must be acked: the server ends the stream about 50 minutes later otherwise.
+        // instead of <message from="status@broadcast">. It must be acked: the server
+        // ends the stream about 50 minutes later otherwise.
         ws.on('CB:status', async (node: BinaryNode) => {
                 await handleChannelStatus(node).catch(error => onUnexpectedError(error, 'handling channel status'))
         })
