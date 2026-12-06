@@ -8,7 +8,9 @@ import { type SpamReportOptions } from '../Types/Report.js';
 import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
 import { USyncQuery } from '../WAUSync/index.js';
 import { type ChannelStatusOptions } from './channelStatus.js';
-import { ToxicHandler, type GroupStatusOptions } from './groupStatus.js';
+import { ToxicHandler, type GroupMusicStatusContent, type GroupStatusOptions } from './groupStatus.js';
+export declare const PARTICIPANT_ENCRYPTION_BATCH_SIZE = 10;
+export declare function mapInBatches<T, R>(items: readonly T[], worker: (item: T) => Promise<R>, batchSize?: number): Promise<R[]>;
 export declare const makeMessagesSocket: (config: SocketConfig) => {
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
@@ -52,6 +54,7 @@ export declare const makeMessagesSocket: (config: SocketConfig) => {
     };
     sendStatusMention: (content: Record<string, any>, jids?: string[]) => Promise<WAMessage>;
     sendGroupStatus: (jid: string, content: AnyMessageContent, options?: GroupStatusOptions) => Promise<WAMessage>;
+    sendGroupMusicStatus: (jid: string, content: GroupMusicStatusContent, options?: GroupStatusOptions) => Promise<WAMessage>;
     deleteGroupStatus: (jid: string, key: {
         id: string;
         participant?: string;
