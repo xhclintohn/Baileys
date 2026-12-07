@@ -2,7 +2,7 @@ import { Boom } from '@hapi/boom'
 import { createHash, randomBytes } from 'crypto'
 import type Long from 'long'
 import { proto } from '../../WAProto/index.js'
-const baileysVersion = [2, 3000, 1056658690]
+const baileysVersion = [2, 3000, 1057620564]
 import type {
 	BaileysEventEmitter,
 	BaileysEventMap,
@@ -228,31 +228,30 @@ export const fetchLatestBaileysVersion = async (options: RequestInit = {}) => {
 	if (live.isLatest) {
 		return live
 	}
-	const URL = 'https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts'
+	const URL = 'https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/packages/baileys/src/Defaults/baileys-version.json'
 	try {
+		const { body: _body, ...rest } = options as RequestInit & { body?: unknown }
 		const response = await fetch(URL, {
-			dispatcher: options.dispatcher,
-			method: 'GET',
-			headers: options.headers
+			...rest,
+			method: 'GET'
 		})
 		if (!response.ok) {
 			throw new Boom(`Failed to fetch latest Baileys version: ${response.statusText}`, { statusCode: response.status })
 		}
 
-		const text = await response.text()
-		const lines = text.split('\n')
-		const versionLine = lines[6] // Line 7 (0-indexed)
-		const versionMatch = versionLine!.match(/const version = \[(\d+),\s*(\d+),\s*(\d+)\]/)
-
-		if (versionMatch) {
-			const version = [parseInt(versionMatch[1]!), parseInt(versionMatch[2]!), parseInt(versionMatch[3]!)] as WAVersion
-
+		const data = (await response.json()) as { version?: unknown }
+		const version = data?.version
+		if (
+			Array.isArray(version) &&
+			version.length === 3 &&
+			version.every(part => typeof part === 'number' && Number.isSafeInteger(part) && part >= 0)
+		) {
 			return {
-				version,
+				version: version as WAVersion,
 				isLatest: true
 			}
 		} else {
-			throw new Error('Could not parse version from Defaults/index.ts')
+			throw new Error('Could not parse version from baileys-version.json')
 		}
 	} catch (error) {
 		return {

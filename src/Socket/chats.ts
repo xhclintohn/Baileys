@@ -232,9 +232,22 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		return key
 	}
 
+	const extractPrivacySettings = (result: BinaryNode | undefined) => {
+		if (!result) {
+			return undefined
+		}
+
+		const privacyNode = getBinaryNodeChild(result, 'privacy')
+		if (!privacyNode) {
+			return undefined
+		}
+
+		return reduceBinaryNodeToDictionary(privacyNode, 'category')
+	}
+
 	const fetchPrivacySettings = async (force = false) => {
 		if (!privacySettings || force) {
-			const { content } = await query({
+			const result = await query({
 				tag: 'iq',
 				attrs: {
 					xmlns: 'privacy',
@@ -243,10 +256,13 @@ export const makeChatsSocket = (config: SocketConfig) => {
 				},
 				content: [{ tag: 'privacy', attrs: {} }]
 			})
-			privacySettings = reduceBinaryNodeToDictionary(content?.[0] as BinaryNode, 'category')
+			const settings = extractPrivacySettings(result)
+			if (settings) {
+				privacySettings = settings
+			}
 		}
 
-		return privacySettings
+		return privacySettings || {}
 	}
 
 	const privacyQuery = async (name: string, value: string) => {
@@ -933,14 +949,14 @@ export const makeChatsSocket = (config: SocketConfig) => {
 				lastSeen: attrs.last && attrs.last !== 'deny' ? +attrs.last : undefined,
 				groupOnlineCount: attrs.count ? +attrs.count : undefined
 			}
-		} else if (Array.isArray(content)) {
+		} else if (Array.isArray(content) && content[0]) {
 			const [firstChild] = content
-			let type = firstChild!.tag as WAPresence
+			let type = firstChild.tag as WAPresence
 			if (type === 'paused') {
 				type = 'available'
 			}
 
-			if (firstChild!.attrs?.media === 'audio') {
+			if (firstChild.attrs?.media === 'audio') {
 				type = 'recording'
 			}
 

@@ -91,7 +91,10 @@ export declare const makeAIGroupsSocket: (config: SocketConfig) => {
     messageRetryManager: import("..").MessageRetryManager | null;
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: import("..").proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, isSecret, protected: protectedSend, me: meOnly }: import("..").MessageRelayOptions) => Promise<string>;
+    relayMessage: (jid: string, message: import("..").proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, newsletterSubscriberOnly, newsletterMutation, newsletterMessage, isSecret, protected: protectedSend, me: meOnly }: import("..").MessageRelayOptions & {
+        newsletterMutation?: "edit" | "revoke";
+        newsletterMessage?: import("..").WAMessage;
+    }) => Promise<string>;
     sendPollVote: (jid: string, pollCreationMessageKey: import("..").WAMessageKey, options: string | string[], pollInfo: {
         messageSecret: Uint8Array;
         creatorJid?: string;

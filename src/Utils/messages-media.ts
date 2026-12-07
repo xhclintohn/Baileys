@@ -3,6 +3,7 @@ import { exec } from 'child_process'
 import * as Crypto from 'crypto'
 import { once } from 'events'
 import { createReadStream, createWriteStream, promises as fs, WriteStream } from 'fs'
+import type { FileHandle } from 'fs/promises'
 import type { Agent } from 'https'
 import type { IAudioMetadata } from 'music-metadata'
 import { tmpdir } from 'os'
@@ -362,6 +363,24 @@ export const getStream = async (item: WAMediaUpload, opts?: RequestInit & { maxC
 	return { stream: createReadStream(item.url), type: 'file' } as const
 }
 
+/**
+ * Whether a WebP buffer is animated: RIFF + WEBP + VP8X chunks with the animation bit set.
+ * Only the 21-byte header is read; URL and stream inputs are not inspected, so callers
+ * must set `isAnimated` themselves for those.
+ */
+export const isAnimatedWebp = (buffer: Buffer | Uint8Array) => {
+	if (buffer.length < 21) {
+		return false
+	}
+
+	return (
+		buffer.toString('ascii', 0, 4) === 'RIFF' &&
+		buffer.toString('ascii', 8, 12) === 'WEBP' &&
+		buffer.toString('ascii', 12, 16) === 'VP8X' &&
+		(buffer[20]! & 0x02) !== 0
+	)
+}
+
 export async function generateThumbnail(
 	file: string,
 	mediaType: 'video' | 'image',
@@ -399,12 +418,177 @@ export async function generateThumbnail(
 	}
 }
 
-export const getHttpStream = async (url: string | URL, options: RequestInit & { isStream?: true } = {}) => {
-	const response = await fetch(url.toString(), {
-		dispatcher: options.dispatcher,
-		method: 'GET',
-		headers: options.headers as HeadersInit
-	})
+const MAX_MEDIA_REDIRECTS = 5
+
+type Mp4Box = { type: string; start: number; end: number }
+
+/** lists the boxes between start & end of an MP4/MOV file; start & end of each box exclude its header */
+const readMp4Boxes = async (file: FileHandle, start: number, end: number) => {
+	const boxes: Mp4Box[] = []
+	const header = Buffer.alloc(16)
+	let offset = start
+
+	while (offset + 8 <= end) {
+		const { bytesRead } = await file.read(header, 0, header.length, offset)
+		if (bytesRead < 8) {
+			break
+		}
+
+		let size = header.readUInt32BE(0)
+		let headerSize = 8
+
+		if (size === 1) {
+			if (bytesRead < 16) {
+				break
+			}
+
+			size = Number(header.readBigUInt64BE(8))
+			headerSize = 16
+		} else if (size === 0) {
+			// a size of 0 means the box runs to the end of its parent
+			size = end - offset
+		}
+
+		if (size < headerSize || offset + size > end) {
+			break
+		}
+
+		boxes.push({ type: header.toString('latin1', 4, 8), start: offset + headerSize, end: offset + size })
+		offset += size
+	}
+
+	return boxes
+}
+
+const readMp4BoxData = async (file: FileHandle, box: Mp4Box, length: number) => {
+	const data = Buffer.alloc(Math.min(length, box.end - box.start))
+	const { bytesRead } = await file.read(data, 0, data.length, box.start)
+	return data.subarray(0, bytesRead)
+}
+
+/**
+ * Reads the duration & display size of an MP4/MOV video from its `moov` box,
+ * without loading the file into memory or needing ffmpeg.
+ * Returns undefined if the file is not an MP4/MOV or carries neither value.
+ */
+export async function getVideoMetadata(filePath: string) {
+	const file = await fs.open(filePath, 'r')
+	try {
+		const { size } = await file.stat()
+		const moov = (await readMp4Boxes(file, 0, size)).find(box => box.type === 'moov')
+		if (!moov) {
+			return undefined
+		}
+
+		const moovChildren = await readMp4Boxes(file, moov.start, moov.end)
+		const metadata: { seconds?: number; width?: number; height?: number } = {}
+
+		const mvhd = moovChildren.find(box => box.type === 'mvhd')
+		if (mvhd) {
+			const data = await readMp4BoxData(file, mvhd, 32)
+			const isV1 = data[0] === 1
+			if (data.length >= (isV1 ? 32 : 20)) {
+				const timescale = data.readUInt32BE(isV1 ? 20 : 12)
+				const duration = isV1 ? data.readBigUInt64BE(24) : BigInt(data.readUInt32BE(16))
+				// fragmented MP4s leave the duration at 0, and all 1s means "unknown"
+				const unknownDuration = isV1 ? 0xffffffffffffffffn : 0xffffffffn
+				if (timescale > 0 && duration > 0n && duration !== unknownDuration) {
+					metadata.seconds = Math.max(1, Math.round(Number(duration) / timescale))
+				}
+			}
+		}
+
+		for (const trak of moovChildren.filter(box => box.type === 'trak')) {
+			const trakChildren = await readMp4Boxes(file, trak.start, trak.end)
+			const mdia = trakChildren.find(box => box.type === 'mdia')
+			const hdlr = mdia && (await readMp4Boxes(file, mdia.start, mdia.end)).find(box => box.type === 'hdlr')
+			const tkhd = trakChildren.find(box => box.type === 'tkhd')
+			if (!hdlr || !tkhd) {
+				continue
+			}
+
+			const handlerType = (await readMp4BoxData(file, hdlr, 12)).toString('latin1', 8, 12)
+			if (handlerType !== 'vide') {
+				continue
+			}
+
+			const data = await readMp4BoxData(file, tkhd, 96)
+			const matrixOffset = data[0] === 1 ? 52 : 40
+			if (data.length < matrixOffset + 44) {
+				continue
+			}
+
+			// width & height follow the 3x3 matrix, as 16.16 fixed point
+			const width = Math.round(data.readUInt32BE(matrixOffset + 36) / 0x10000)
+			const height = Math.round(data.readUInt32BE(matrixOffset + 40) / 0x10000)
+			if (!width || !height) {
+				continue
+			}
+
+			// phones record portrait video as landscape plus a 90/270 degree rotation matrix,
+			// which zeroes the matrix's a & d entries; the display size is then the stored one swapped
+			const isRotated = data.readInt32BE(matrixOffset) === 0 && data.readInt32BE(matrixOffset + 16) === 0
+			metadata.width = isRotated ? height : width
+			metadata.height = isRotated ? width : height
+			break
+		}
+
+		return metadata.seconds || metadata.width ? metadata : undefined
+	} finally {
+		await file.close()
+	}
+}
+
+export const getHttpStream = async (
+	url: string | URL,
+	options: RequestInit & {
+		isStream?: true
+		/** when set, redirects are followed only to URLs this accepts; others throw */
+		isAllowedRedirect?: (url: URL) => boolean
+	} = {}
+) => {
+	const { isAllowedRedirect } = options
+
+	let current = new URL(url.toString())
+	const initialOrigin = current.origin
+
+	let response: Response
+
+	for (let redirects = 0; ; redirects++) {
+		const headers = new Headers(options.headers as HeadersInit)
+
+		if (current.origin !== initialOrigin) {
+			// credentials are for the original host only
+			headers.delete('authorization')
+			headers.delete('cookie')
+			headers.delete('proxy-authorization')
+		}
+
+		response = await fetch(current.toString(), {
+			dispatcher: options.dispatcher,
+			method: 'GET',
+			headers,
+			signal: options.signal,
+			redirect: isAllowedRedirect ? 'manual' : 'follow'
+		})
+
+		const location = response.headers.get('location')
+
+		if (!isAllowedRedirect || response.status < 300 || response.status >= 400 || !location) {
+			break
+		}
+
+		await response.body?.cancel()
+
+		const next = new URL(location, current)
+
+		if (redirects >= MAX_MEDIA_REDIRECTS || !isAllowedRedirect(next)) {
+			throw new Boom('Media redirect is not allowed', { statusCode: 400, data: { url: next.host } })
+		}
+
+		current = next
+	}
+
 	if (!response.ok) {
 		throw new Boom(`Failed to fetch stream from ${url}`, { statusCode: response.status, data: { url } })
 	}
@@ -548,16 +732,67 @@ export type MediaDownloadOptions = {
 	host?: string
 }
 
-export const getUrlFromDirectPath = (directPath: string, host: string = DEF_HOST) => `https://${host}${directPath}`
+const invalidMediaUrl = (message: string) => new Boom(message, { statusCode: 400 })
 
-const PLACEHOLDER_MEDIA_HOST = 'a.whatsapp.net'
+export const getUrlFromDirectPath = (directPath: string, host: string = DEF_HOST) => {
+	// directPath comes from the message. It must be a path, or it could change the
+	// host the request goes to (for example "@attacker.example/x" or ".attacker.example/x").
+	if (typeof directPath !== 'string' || !directPath.startsWith('/') || directPath.startsWith('//')) {
+		throw invalidMediaUrl('Invalid media directPath')
+	}
 
-const extractHost = (url: string | null | undefined): string | undefined => {
-	if (!url) return undefined
+	const url = `https://${host}${directPath}`
+
+	let parsed: URL
+	let expectedHost: string
+
 	try {
-		const host = new URL(url).host
+		parsed = new URL(url)
+		expectedHost = new URL(`https://${host}`).host
+	} catch {
+		throw invalidMediaUrl('Invalid media URL')
+	}
 
-		return host === PLACEHOLDER_MEDIA_HOST ? undefined : host
+	if (parsed.protocol !== 'https:' || parsed.host !== expectedHost) {
+		throw invalidMediaUrl('Invalid media URL')
+	}
+
+	return url
+}
+
+// Some media messages (stickers, voice notes, images) carry a `url` on `a.whatsapp.net`,
+// which doesn't resolve. Their `directPath` is valid, so it must go to the default host.
+const PLACEHOLDER_MEDIA_HOST = 'a.whatsapp.net'
+const MEDIA_HOST_DOMAIN = 'whatsapp.net'
+
+/** Whether a host may serve WhatsApp media. Only WhatsApp's own domain is accepted. */
+export const isWhatsAppMediaHost = (host: string) => {
+	const hostname = host.toLowerCase()
+	return hostname !== PLACEHOLDER_MEDIA_HOST && hostname.endsWith(`.${MEDIA_HOST_DOMAIN}`)
+}
+
+/**
+ * Parses a media URL carried by a message and returns it only if it is an https URL
+ * on a WhatsApp media host, with no port and no credentials.
+ * Message content is controlled by the sender, so anything else is ignored.
+ */
+const parseTrustedMediaUrl = (url: string | null | undefined): URL | undefined => {
+	if (!url) return undefined
+
+	try {
+		const parsed = new URL(url)
+
+		if (
+			parsed.protocol !== 'https:' ||
+			parsed.port ||
+			parsed.username ||
+			parsed.password ||
+			!isWhatsAppMediaHost(parsed.hostname)
+		) {
+			return undefined
+		}
+
+		return parsed
 	} catch {
 		return undefined
 	}
@@ -568,10 +803,24 @@ export const downloadContentFromMessage = async (
 	type: MediaType,
 	opts: MediaDownloadOptions = {}
 ) => {
-	const fallbackHost = opts.host ?? extractHost(url)
-	const downloadUrl = directPath ? getUrlFromDirectPath(directPath, fallbackHost) : url
+	// Host: explicit opt > WhatsApp media host parsed from `url` > DEF_HOST.
+	// `url` and `directPath` come from the sender, so neither may pick an arbitrary host.
+	const trustedUrl = parseTrustedMediaUrl(url)
+
+	let downloadUrl: string | undefined
+
+	if (directPath) {
+		downloadUrl = getUrlFromDirectPath(directPath, opts.host ?? trustedUrl?.host)
+	} else if (url) {
+		if (!trustedUrl) {
+			throw invalidMediaUrl('Media URL is not on a WhatsApp media host')
+		}
+
+		downloadUrl = trustedUrl.toString()
+	}
+
 	if (!downloadUrl) {
-		throw new Boom('No valid media URL or directPath present in message', { statusCode: 400 })
+		throw invalidMediaUrl('No valid media URL or directPath present in message')
 	}
 
 	const keys = await getMediaKeys(mediaKey, type)
@@ -579,9 +828,22 @@ export const downloadContentFromMessage = async (
 	return downloadEncryptedContent(downloadUrl, keys, opts)
 }
 
+/** WhatsApp media ends with the first 10 bytes of HMAC-SHA256(macKey, iv || ciphertext) */
+const MEDIA_MAC_LENGTH = 10
+
+/**
+ * Decrypts and downloads an AES256-CBC encrypted file given the keys.
+ *
+ * The file is the ciphertext followed by a 10 byte MAC.
+ *
+ * When the whole file is downloaded and `macKey` is given, the MAC is checked and the
+ * stream errors if it does not match. Decrypted bytes are streamed as they arrive, so
+ * a consumer reading the stream must treat its data as untrusted until the stream ends
+ * without an error. Range downloads (`startByte`/`endByte`) cannot check the MAC.
+ */
 export const downloadEncryptedContent = async (
 	downloadUrl: string,
-	{ cipherKey, iv }: MediaDecryptionKeyInfo,
+	{ cipherKey, iv, macKey }: MediaDecryptionKeyInfo,
 	{ startByte, endByte, options }: MediaDownloadOptions = {}
 ) => {
 	let bytesFetched = 0
@@ -615,14 +877,24 @@ export const downloadEncryptedContent = async (
 		}
 	}
 
+	// download the message. Redirects must stay on the same host or a WhatsApp media
+	// host, so a redirect can't take the download somewhere the URL check refused.
+	const initialHost = new URL(downloadUrl).host
+
 	const fetched = await getHttpStream(downloadUrl, {
 		...(options || {}),
-		headers
+		headers,
+		isAllowedRedirect: next =>
+			next.protocol === 'https:' &&
+			!next.username &&
+			!next.password &&
+			(next.host === initialHost || (!next.port && isWhatsAppMediaHost(next.hostname)))
 	})
 
 	let remainingBytes = Buffer.from([])
 
-	let aes: Crypto.Decipher
+	let aes: Crypto.Decipher | undefined
+	const hmac = !startByte && !endByte && macKey ? Crypto.createHmac('sha256', macKey).update(iv) : undefined
 
 	const pushBytes = (bytes: Buffer, push: (bytes: Buffer) => void) => {
 		if (startByte || endByte) {
@@ -641,9 +913,13 @@ export const downloadEncryptedContent = async (
 		transform(chunk, _, callback) {
 			let data = remainingBytes.length ? Buffer.concat([remainingBytes, chunk]) : chunk
 
-			const decryptLength = toSmallestChunkSize(data.length)
+			// when checking the MAC, hold back the last bytes: they may be the MAC itself
+			const reserved = hmac ? MEDIA_MAC_LENGTH : 0
+			const decryptLength = toSmallestChunkSize(Math.max(data.length - reserved, 0))
 			remainingBytes = data.slice(decryptLength)
 			data = data.slice(0, decryptLength)
+
+			hmac?.update(data)
 
 			if (!aes) {
 				let ivValue = iv
@@ -667,6 +943,22 @@ export const downloadEncryptedContent = async (
 		},
 		final(callback) {
 			try {
+				if (hmac) {
+					if (remainingBytes.length !== MEDIA_MAC_LENGTH) {
+						throw new Boom('Media file is truncated or malformed', { statusCode: 400 })
+					}
+
+					const expectedMac = hmac.digest().subarray(0, MEDIA_MAC_LENGTH)
+
+					if (!Crypto.timingSafeEqual(expectedMac, remainingBytes)) {
+						throw new Boom('Media MAC mismatch', { statusCode: 400 })
+					}
+				}
+
+				if (!aes) {
+					throw new Boom('Media file is empty', { statusCode: 400 })
+				}
+
 				pushBytes(aes.final(), b => this.push(b))
 				callback()
 			} catch (error: any) {
@@ -705,6 +997,7 @@ const isNodeRuntime = (): boolean => {
 type MediaUploadResult = {
 	url?: string
 	direct_path?: string
+	handle?: string
 	meta_hmac?: string
 	ts?: number
 	fbid?: number
@@ -723,7 +1016,7 @@ export type UploadParams = {
 }
 
 export const uploadWithNodeHttp = async (
-	{ url, filePath, headers, timeoutMs, agent }: UploadParams,
+	{ url, filePath, headers, timeoutMs = 60000, agent }: UploadParams,
 	redirectCount = 0
 ): Promise<MediaUploadResult | undefined> => {
 	if (redirectCount > 5) {
@@ -737,6 +1030,7 @@ export const uploadWithNodeHttp = async (
 	const fileSize = fileStats.size
 
 	return new Promise((resolve, reject) => {
+		let stream: ReturnType<typeof createReadStream> | undefined
 		const req = httpModule.request(
 			{
 				hostname: parsedUrl.hostname,
@@ -783,11 +1077,12 @@ export const uploadWithNodeHttp = async (
 
 		req.on('error', reject)
 		req.on('timeout', () => {
+			stream?.destroy()
 			req.destroy()
 			reject(new Error('Upload timeout'))
 		})
 
-		const stream = createReadStream(filePath)
+		stream = createReadStream(filePath)
 		stream.pipe(req)
 		stream.on('error', err => {
 			req.destroy()
@@ -846,6 +1141,7 @@ export const getWAUploadToServer = (
 					meta_hmac?: string
 					ts?: number
 					fbid?: number
+					handle?: string
 					thumbnailDirectPath?: string
 					thumbnailSha256?: string
 			  }
@@ -866,7 +1162,7 @@ export const getWAUploadToServer = (
 			Origin: DEFAULT_ORIGIN
 		}
 
-		for (const { hostname } of hosts) {
+		for (const [hostIndex, { hostname }] of hosts.entries()) {
 			logger.debug(`uploading to "${hostname}"`)
 
 			const auth = encodeURIComponent(uploadInfo.auth)
@@ -899,6 +1195,7 @@ export const getWAUploadToServer = (
 						meta_hmac: result.meta_hmac,
 						fbid: result.fbid,
 						ts: result.ts,
+						...(typeof result.handle === 'string' && result.handle ? { handle: result.handle } : {}),
 						thumbnailDirectPath: result.thumbnail_info?.thumbnail_direct_path,
 						thumbnailSha256: result.thumbnail_info?.thumbnail_sha256
 					}
@@ -908,7 +1205,7 @@ export const getWAUploadToServer = (
 					throw new Error(`upload failed, reason: ${JSON.stringify(result)}`)
 				}
 			} catch (error: any) {
-				const isLast = hostname === hosts[uploadInfo.hosts.length - 1]?.hostname
+				const isLast = hostIndex === hosts.length - 1
 				logger.warn(
 					{ trace: error?.stack, uploadResult: result },
 					`Error in uploading to ${hostname} ${isLast ? '' : ', retrying...'}`

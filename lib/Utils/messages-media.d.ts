@@ -51,6 +51,12 @@ export declare const getStream: (item: WAMediaUpload, opts?: RequestInit & {
     readonly stream: import("fs").ReadStream;
     readonly type: "file";
 }>;
+/**
+ * Whether a WebP buffer is animated: RIFF + WEBP + VP8X chunks with the animation bit set.
+ * Only the 21-byte header is read; URL and stream inputs are not inspected, so callers
+ * must set `isAnimated` themselves for those.
+ */
+export declare const isAnimatedWebp: (buffer: Buffer | Uint8Array) => boolean;
 export declare function generateThumbnail(file: string, mediaType: 'video' | 'image', options: {
     logger?: ILogger;
 }): Promise<{
@@ -60,8 +66,20 @@ export declare function generateThumbnail(file: string, mediaType: 'video' | 'im
         height: number;
     } | undefined;
 }>;
+/**
+ * Reads the duration & display size of an MP4/MOV video from its `moov` box,
+ * without loading the file into memory or needing ffmpeg.
+ * Returns undefined if the file is not an MP4/MOV or carries neither value.
+ */
+export declare function getVideoMetadata(filePath: string): Promise<{
+    seconds?: number;
+    width?: number;
+    height?: number;
+} | undefined>;
 export declare const getHttpStream: (url: string | URL, options?: RequestInit & {
     isStream?: true;
+    /** when set, redirects are followed only to URLs this accepts; others throw */
+    isAllowedRedirect?: (url: URL) => boolean;
 }) => Promise<Readable>;
 type EncryptedStreamOptions = {
     saveOriginalFileIfRequired?: boolean;
@@ -85,12 +103,25 @@ export type MediaDownloadOptions = {
     host?: string;
 };
 export declare const getUrlFromDirectPath: (directPath: string, host?: string) => string;
+/** Whether a host may serve WhatsApp media. Only WhatsApp's own domain is accepted. */
+export declare const isWhatsAppMediaHost: (host: string) => boolean;
 export declare const downloadContentFromMessage: ({ mediaKey, directPath, url }: DownloadableMessage, type: MediaType, opts?: MediaDownloadOptions) => Promise<Transform>;
-export declare const downloadEncryptedContent: (downloadUrl: string, { cipherKey, iv }: MediaDecryptionKeyInfo, { startByte, endByte, options }?: MediaDownloadOptions) => Promise<Transform>;
+/**
+ * Decrypts and downloads an AES256-CBC encrypted file given the keys.
+ *
+ * The file is the ciphertext followed by a 10 byte MAC.
+ *
+ * When the whole file is downloaded and `macKey` is given, the MAC is checked and the
+ * stream errors if it does not match. Decrypted bytes are streamed as they arrive, so
+ * a consumer reading the stream must treat its data as untrusted until the stream ends
+ * without an error. Range downloads (`startByte`/`endByte`) cannot check the MAC.
+ */
+export declare const downloadEncryptedContent: (downloadUrl: string, { cipherKey, iv, macKey }: MediaDecryptionKeyInfo, { startByte, endByte, options }?: MediaDownloadOptions) => Promise<Transform>;
 export declare function extensionForMediaMessage(message: WAMessageContent): string;
 type MediaUploadResult = {
     url?: string;
     direct_path?: string;
+    handle?: string;
     meta_hmac?: string;
     ts?: number;
     fbid?: number;

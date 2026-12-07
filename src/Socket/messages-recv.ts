@@ -2,6 +2,7 @@ import NodeCache from '@cacheable/node-cache'
 import { Boom } from '@hapi/boom'
 import { randomBytes } from 'crypto'
 import Long from 'long'
+import { LRUCache } from 'lru-cache'
 import { proto } from '../../WAProto/index.js'
 import { DEFAULT_CACHE_TTLS, KEY_BUNDLE_TYPE, PLACEHOLDER_MAX_AGE_SECONDS, STATUS_EXPIRY_SECONDS } from '../Defaults'
 import type {
@@ -86,12 +87,16 @@ import {
 } from '../WABinary'
 import { decodeChannelStatus } from './channelStatus'
 import { extractGroupMetadata } from './groups'
-import { makeMessagesSocket } from './messages-send'
+import { makeMessagesSocket, messageAckKey, type PendingNewsletterAck } from './messages-send'
 
 export const makeMessagesRecvSocket = (config: SocketConfig) => {
         const { logger, retryRequestDelayMs, maxMsgRetryCount, getMessage, shouldIgnoreJid, enableAutoSessionRecreation } =
                 config
-        const sock = makeMessagesSocket(config)
+        const pendingMessageAcks = new Map<string, PendingNewsletterAck>()
+
+        const newsletterServerIds = new LRUCache<string, string>({ max: 1024 })
+
+        const sock = makeMessagesSocket(config, pendingMessageAcks, newsletterServerIds)
         const {
                 ev,
                 authState,
@@ -1608,9 +1613,11 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         await messageMutex.mutex(async () => {
                                 await decrypt()
 
-                                if (msg.key?.remoteJid && msg.key?.id && msg.message && messageRetryManager) {
-                                        messageRetryManager.addRecentMessage(msg.key.remoteJid, msg.key.id, msg.message)
-                                }
+                                // Do not cache received messages for retry: the retry cache answers
+                                // retry receipts by re-sending the cached message as our own, so a
+                                // received message in the cache could be re-sent under our identity
+                                // with a forged retry receipt. Only our own sends are cached (in
+                                // relayMessage in messages-send.ts).
 
                                 if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
                                         if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT) {
@@ -1810,7 +1817,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 from,
                                 callerPn: infoChild.attrs['caller_pn'],
                                 id: callId,
-                                date: new Date(+attrs.t! * 1000),
+                                date: attrs.t === undefined ? new Date() : new Date(+attrs.t * 1000),
                                 offline: !!attrs.offline,
                                 status
                         }
@@ -1835,10 +1842,16 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         if (existingCall) {
                                 call.isVideo = existingCall.isVideo
                                 call.isGroup = existingCall.isGroup
+                                if (existingCall.groupJid) {
+                                        call.groupJid = existingCall.groupJid
+                                }
+
                                 call.callerPn = call.callerPn || existingCall.callerPn
                         }
 
-                        if (status === 'reject' || status === 'accept' || status === 'timeout' || status === 'terminate') {
+                        // a `timeout` status is followed by a plain `terminate` without the
+                        // offer metadata repeated; keep the cached offer until `terminate`
+                        if (status === 'reject' || status === 'accept' || status === 'terminate') {
                                 await callOfferCache.del(call.id)
                         }
 
@@ -1850,8 +1863,29 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 }
         }
 
-        const handleBadAck = async ({ attrs }: BinaryNode) => {
-                const key: WAMessageKey = { remoteJid: attrs.from, fromMe: true, id: attrs.id }
+        const handleMessageAck = async (ack: BinaryNode) => {
+                const { attrs } = ack
+
+                const { from, id, server_id: serverId } = attrs
+
+                const isNewsletter = isJidNewsletter(from)
+
+                const ackKey = from && id ? messageAckKey(from, id) : undefined
+
+                const pending = ackKey ? pendingMessageAcks.get(ackKey) : undefined
+
+                const mutation = isNewsletter && (attrs.edit === '3' || attrs.edit === '8')
+
+                if ((isNewsletter ? !mutation : !attrs.edit) || pending?.mutation) {
+                        pending?.finish(ack)
+                }
+
+                // Channel mutations reuse the post ID, but their ACK only completes the mutation.
+                if (mutation || pending?.mutation) {
+                        return
+                }
+
+                const key: WAMessageKey = { remoteJid: from, fromMe: true, id }
 
                 if (attrs.error) {
                         const isReachoutTimelocked = attrs.error === String(NACK_REASONS.SenderReachoutTimelocked)
@@ -1913,6 +1947,15 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                                 status: WAMessageStatus.ERROR,
                                                 messageStubParameters: isReachoutTimelocked ? [attrs.error, ACCOUNT_RESTRICTED_TEXT] : [attrs.error]
                                         }
+                                }
+                        ])
+                } else if (isNewsletter && ackKey && serverId) {
+                        newsletterServerIds.set(ackKey, serverId)
+
+                        ev.emit('messages.update', [
+                                {
+                                        key,
+                                        update: { key: { ...key, server_id: serverId }, status: WAMessageStatus.SERVER_ACK }
                                 }
                         ])
                 }
@@ -2060,7 +2103,10 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
         )
 
         offlineResume?.attachQueue(offlineNodeProcessor)
-        registerSocketEndHandler(() => offlineNodeProcessor.dispose())
+        registerSocketEndHandler(() => {
+                newsletterServerIds.clear()
+                offlineNodeProcessor.dispose()
+        })
 
         const processNode = async (
                 type: MessageType,
@@ -2117,7 +2163,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
         })
 
         ws.on('CB:ack,class:message', (node: BinaryNode) => {
-                handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'))
+                handleMessageAck(node).catch(error => onUnexpectedError(error, 'handling message ack'))
         })
 
         ev.on('call', async ([call]) => {

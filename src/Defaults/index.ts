@@ -4,7 +4,7 @@ import type { AuthenticationState, SocketConfig, WAVersion } from '../Types'
 import { Browsers } from '../Utils/browser-utils'
 import logger from '../Utils/logger'
 
-const version = [2, 3000, 1056658690]
+const version = [2, 3000, 1057620564]
 
 export const UNAUTHORIZED_CODES = [401, 403, 419]
 
@@ -117,15 +117,15 @@ export const MEDIA_PATH_MAP: { [T in MediaType]?: string } = {
 	'chat-wallpaper-image': '/mms/chat-wallpaper-image'
 }
 
+// Same mapping as WA Web (WAWebMmsMediaTypes): channel documents keep /mms/document.
 export const NEWSLETTER_MEDIA_PATH_MAP: { [T in MediaType]?: string } = {
 	image: '/newsletter/newsletter-image',
 	video: '/newsletter/newsletter-video',
-	document: '/newsletter/newsletter-document',
 	audio: '/newsletter/newsletter-audio',
 	gif: '/newsletter/newsletter-gif',
 	ptt: '/newsletter/newsletter-ptt',
 	ptv: '/newsletter/newsletter-ptv',
-	sticker: '/newsletter/newsletter-sticker-pack',
+	sticker: '/newsletter/newsletter-sticker',
 	'thumbnail-link': '/newsletter/newsletter-image'
 }
 

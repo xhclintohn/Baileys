@@ -8,6 +8,10 @@ import { type MediaConnInfo, type WAMessageKey } from './Message.js';
 import type { SignalRepositoryWithLIDStore } from './Signal.js';
 export type WAVersion = [number, number, number];
 export type WABrowserDescription = [string, string, string];
+export type NoiseCertificateRoot = {
+    publicKey: Uint8Array;
+    serial?: number;
+};
 export type CacheStore = {
     get<T>(key: string): Promise<T> | T | undefined;
     set<T>(key: string, value: T): Promise<void> | void | number | boolean;
@@ -62,6 +66,8 @@ export type SocketConfig = {
     ignoreOfflineMessages?: boolean;
     fireInitQueries: boolean;
     generateHighQualityLinkPreview: boolean;
+    /** overrides WhatsApp's root for the server certificate check; only for test servers */
+    noiseCertificateRoot?: NoiseCertificateRoot;
     enableAutoSessionRecreation: boolean;
     enableRecentMessageCache: boolean;
     shouldIgnoreJid: (jid: string) => boolean | undefined;
