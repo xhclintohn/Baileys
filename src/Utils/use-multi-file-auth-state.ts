@@ -117,7 +117,7 @@ export const useMultiFileAuthState = async (
 		await mkdir(folder, { recursive: true })
 	}
 
-	const fixFileName = (file?: string) => file?.replace(/\//g, '__')?.replace(/:/g, '-')
+	const fixFileName = (file?: string) => file?.replace(/\//g, '__')?.replace(/\\/g, '__')?.replace(/:/g, '-')
 
 	const prunePreKeys = async () => {
 		if (!maxPreKeys || maxPreKeys <= 0) {

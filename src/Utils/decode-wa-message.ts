@@ -111,6 +111,41 @@ export const extractAddressingContext = (stanza: BinaryNode) => {
 	}
 }
 
+/**
+ * The sending device can put message-level context beside `deviceSentMessage`.
+ * Keep it on the unwrapped message so linked devices can resolve associations and message secrets.
+ */
+export const unwrapDeviceSentMessage = (msg: proto.IMessage): proto.IMessage => {
+	const inner = msg.deviceSentMessage?.message
+	if (!inner) {
+		return msg
+	}
+
+	const outerContext = msg.messageContextInfo
+	if (!outerContext) {
+		return inner
+	}
+
+	const innerContext = inner.messageContextInfo
+	const context: proto.IMessageContextInfo = {
+		...outerContext,
+		...Object.fromEntries(Object.entries(innerContext ?? {}).filter(([, value]) => value !== null && value !== undefined))
+	}
+
+	// Protobuf decoding initializes an absent repeated field to an empty array.
+	if (!innerContext?.threadId?.length && outerContext.threadId?.length) {
+		context.threadId = outerContext.threadId
+	}
+
+	inner.messageContextInfo = context
+	return inner
+}
+
+/**
+ * Decode the received node as a message.
+ *
+ * @note this will only parse the message, not decrypt it
+ */
 export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: string) {
 	let msgType: MessageType
 	let chatId: string
@@ -311,7 +346,7 @@ export const decryptMessageNode = (
 						let msg: proto.IMessage = proto.Message.decode(
 							e2eType !== 'plaintext' ? unpadRandomMax16(msgBuffer) : msgBuffer
 						)
-						msg = msg.deviceSentMessage?.message || msg
+						msg = unwrapDeviceSentMessage(msg)
 						if (msg.senderKeyDistributionMessage) {
 							try {
 								await repository.processSenderKeyDistributionMessage({
