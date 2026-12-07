@@ -4,9 +4,11 @@ import { proto } from '../../WAProto/index.js'
 import type { MediaType } from '../Defaults'
 import type { BinaryNode } from '../WABinary'
 import type { GroupMetadata } from './GroupMetadata'
+import type { WAMessageAssociationType } from './MessageAssociation'
 import type { CacheStore } from './Socket'
 
 export { proto as WAProto }
+export type { WAMessageAssociationType } from './MessageAssociation'
 export type WAMessage = proto.IWebMessageInfo & {
         key: WAMessageKey
         messageStubParameters?: any
@@ -132,6 +134,14 @@ export type PollMessageOptions = {
         name: string
         selectableCount?: number
         values: string[]
+        /**
+         * Poll option type. Defaults to text options.
+         * `'IMAGE'` makes an image poll: pass `optionImageHashes`, then send each option image
+         * with a `MEDIA_POLL` association to the poll.
+         */
+        contentType?: 'TEXT' | 'IMAGE'
+        /** Required when `contentType` is `'IMAGE'`. SHA-256 digest of each option image, in the same order as values. WhatsApp Web uses these to match the images to their options. */
+        optionImageHashes?: Uint8Array[]
         messageSecret?: Uint8Array
         toAnnouncementGroup?: boolean
 }
@@ -192,6 +202,8 @@ export type AnyMediaMessageContent = (
                         caption?: string
                         gifPlayback?: boolean
                         jpegThumbnail?: string
+                        /** duration in seconds; read from the file when not set, as are width & height */
+                        seconds?: number
                         ptv?: boolean
           } & Mentionable &
                         Contextable &
@@ -216,9 +228,16 @@ export type AnyMediaMessageContent = (
                         fileName?: string
                         caption?: string
           } & Contextable)
-) & { mimetype?: string } & Editable & {
+) & { mimetype?: string } & Editable &
+        AssociableMessage & {
+                /** @deprecated Use `association: { type: 'MEDIA_ALBUM', parent: albumParentKey }` instead. */
                 albumParentKey?: WAMessageKey
         }
+
+type AssociableMessage = {
+        /** Link this message to a previously sent message by passing that message or its key. */
+        association?: { type: WAMessageAssociationType; parent: WAMessageKey | WAMessage }
+}
 
 export type ButtonReplyInfo = {
         displayText: string
@@ -421,14 +440,15 @@ export type AnyRegularMessageContent = (
         | InteractiveButtonsMessageOptions
         | ShopMessageOptions
 ) &
-        ViewOnce
+        ViewOnce &
+        AssociableMessage
 
 export type AnyMessageContent =
         | AnyRegularMessageContent
-        | {
+        | ({
                         forward: WAMessage
                         force?: boolean
-          }
+          } & AssociableMessage)
         | {
                         delete: WAMessageKey
           }
@@ -444,6 +464,9 @@ export type GroupMetadataParticipants = Pick<GroupMetadata, 'participants'>
 type MinimalRelayOptions = {
         messageId?: string
         useCachedGroupMetadata?: boolean
+
+        /** Mark a newsletter post as subscriber-only. Omit for ordinary posts. */
+        newsletterSubscriberOnly?: boolean
 }
 
 export type MessageRelayOptions = MinimalRelayOptions & {
@@ -496,6 +519,7 @@ export type WAMediaUploadFunction = (
         meta_hmac?: string
         ts?: number
         fbid?: number
+        handle?: string
         thumbnailDirectPath?: string
         thumbnailSha256?: string
 }>
