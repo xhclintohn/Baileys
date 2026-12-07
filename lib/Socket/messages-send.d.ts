@@ -1,5 +1,6 @@
 import NodeCache from '@cacheable/node-cache';
 import { Boom } from '@hapi/boom';
+import type { LRUCache } from 'lru-cache';
 import { proto } from '../../WAProto/index.js';
 import type { AnyMessageContent, MediaConnInfo, MessageReceiptType, ChatThemeColorOptions, ChatWallpaperOptions, MessageRelayOptions, MiscMessageGenerationOptions, PaymentInviteOptions, StickerPack, RequestPaymentOptions, SendPaymentOptions, SocketConfig, WAMessage, WAMessageKey } from '../Types/index.js';
 import { MessageRetryManager } from '../Utils/index.js';
@@ -11,10 +12,25 @@ import { type ChannelStatusOptions } from './channelStatus.js';
 import { ToxicHandler, type GroupMusicStatusContent, type GroupStatusOptions } from './groupStatus.js';
 export declare const PARTICIPANT_ENCRYPTION_BATCH_SIZE = 10;
 export declare function mapInBatches<T, R>(items: readonly T[], worker: (item: T) => Promise<R>, batchSize?: number): Promise<R[]>;
-export declare const makeMessagesSocket: (config: SocketConfig) => {
+export type PendingNewsletterAck = {
+    mutation: boolean;
+    result: Promise<BinaryNode | Boom>;
+    finish: (ack?: BinaryNode | Boom) => void;
+    cancelExpiry?: () => void;
+    /** Callers currently waiting for this ACK. Retention does not end the entry while one is waiting. */
+    waiters?: number;
+    /** Retention ran out while someone was waiting; the last waiter to leave ends the entry. */
+    expired?: boolean;
+};
+export declare const newsletterAckKey: (jid: string, id: string) => string;
+export declare const messageAckKey: (jid: string, id: string) => string;
+export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAcks?: Map<string, PendingNewsletterAck>, newsletterServerIds?: LRUCache<string, string>) => {
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, isSecret, protected: protectedSend, me: meOnly }: MessageRelayOptions) => Promise<string>;
+    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, newsletterSubscriberOnly, newsletterMutation, newsletterMessage, isSecret, protected: protectedSend, me: meOnly }: MessageRelayOptions & {
+        newsletterMutation?: "edit" | "revoke";
+        newsletterMessage?: WAMessage;
+    }) => Promise<string>;
     sendPollVote: (jid: string, pollCreationMessageKey: WAMessageKey, options: string | string[], pollInfo: {
         messageSecret: Uint8Array;
         creatorJid?: string;
