@@ -22,6 +22,29 @@ import { SenderKeyRecord } from './Group/sender-key-record'
 import { GroupCipher, GroupSessionBuilder, SenderKeyDistributionMessage } from './Group'
 import { LIDMappingStore } from './lid-mapping'
 
+/**
+ * libsignal 6.0.0 passes whole session entries to console.info/console.warn when sessions
+ * open and close. Its SessionEntry only redacts through a plain inspect() method, which
+ * Node no longer calls, so the root, chain and private ratchet keys end up on stdout.
+ * libsignal 6.0.1 fixes this; redact here too so installs still on 6.0.0 are covered.
+ */
+const redactLibsignalSessionEntries = () => {
+	const inspectSymbol = Symbol.for('nodejs.util.inspect.custom')
+	const entryPrototype = Object.getPrototypeOf((libsignal.SessionRecord as any).createEntry())
+
+	if (entryPrototype && !Object.prototype.hasOwnProperty.call(entryPrototype, inspectSymbol)) {
+		Object.defineProperty(entryPrototype, inspectSymbol, {
+			value(this: { toString(): string }) {
+				return this.toString()
+			},
+			configurable: true,
+			writable: true
+		})
+	}
+}
+
+redactLibsignalSessionEntries()
+
 function extractIdentityFromPkmsg(ciphertext: Uint8Array): Uint8Array | undefined {
         try {
                 if (!ciphertext || ciphertext.length < 2) {
@@ -84,6 +107,10 @@ export function makeLibSignalRepository(
                         const builder = new GroupSessionBuilder(storage)
                         if (!item.groupId) {
                                 throw new Error('Group ID is required for sender key distribution message')
+                        }
+
+                        if (!SENDER_KEY_GROUP_ID.test(item.groupId)) {
+                                throw new Error('Invalid group ID in sender key distribution message')
                         }
 
                         const senderName = jidToSignalSenderKeyName(item.groupId, authorJid)
@@ -406,6 +433,8 @@ const jidToSignalProtocolAddress = (jid: string): libsignal.ProtocolAddress => {
 
         return new libsignal.ProtocolAddress(signalUser, finalDevice)
 }
+
+const SENDER_KEY_GROUP_ID = /^(?:\d+(?:-\d+)?@g\.us|(?:status|\d+)@broadcast)$/
 
 const jidToSignalSenderKeyName = (group: string, user: string): SenderKeyName => {
         return new SenderKeyName(group, jidToSignalProtocolAddress(user))
