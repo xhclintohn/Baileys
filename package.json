@@ -1,7 +1,7 @@
 {
   "name": "toxic-baileys",
   "type": "module",
-  "version": "1.9.5",
+  "version": "1.9.6",
   "description": "WhatsApp API Enhancement — Feature-rich fork of Baileys by xhclintohn",
   "keywords": [
     "whatsapp",
@@ -72,7 +72,7 @@
     "axios": "^1.11.0",
     "cache-manager": "^5.7.6",
     "futoin-hkdf": "^1.5.3",
-    "libsignal": "git+https://github.com/whiskeysockets/libsignal-node.git",
+    "libsignal": "^6.0.1",
     "long": "^5.2.3",
     "lru-cache": "^11.1.0",
     "music-metadata": "^10.6.4",

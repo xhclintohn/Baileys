@@ -1,3 +1,30 @@
+# 1.9.6 (2026-12-07)
+
+### Security
+- **Noise certificate chain is actually verified now** — `Curve.verify` always returned true, so the handshake certificate checks were dead code and any certificate would pass. Signatures are now verified for real: the intermediate must be signed by the root, the leaf by the intermediate, and the leaf key must match the server's static key. A `noiseCertificateRoot` socket option lets you pin your own root.
+- **Retry receipts can no longer resend other people's messages** — received messages were cached for retries, so a retry receipt for a message you didn't send could make the bot resend it. Only messages the bot itself sent are cached now.
+- **A bad stanza can no longer kill the socket** — a malformed incoming stanza used to crash the whole connection. Stanza handler errors are now caught and logged, and each frame is decoded in its own try/catch, so one bad frame ends the frame, not the socket.
+- **Media downloads check the host and the file** — downloads previously accepted any URL and never checked the bytes. Downloads now only come from WhatsApp media hosts (or a host you explicitly pass), redirects can't smuggle in credentials or jump to another origin, and full downloads verify the HMAC so a tampered or truncated file is rejected instead of delivered.
+- **Link previews can't reach your private network** — preview fetches followed any URL, including loopback and internal addresses. Every resolved address is now checked to be public before connecting, with a 2 MB cap and per-hop re-checks.
+- **Auth file names and sender-key groups are sanitised** — backslashes in auth file names could escape the auth folder, and a sender-key distribution for a bogus group id was accepted. Both are now rejected.
+- **libsignal 6.0.1** — the Signal library is pinned to the npm 6.0.1 release, which carries the session-entry redaction fix (session keys no longer leak into logs or inspect output).
+
+### Features
+- **HD copies with associations** — send a standard image or video, then send its HD copy in a second call with `association: { type: 'HD', parent: sent }`. Baileys links the two with a message association and holds the HD copy until the server acks the standard one, so the receiver sees one message with an HD badge. Any of the 26 WhatsApp association types can be used the same way (`MEDIA_ALBUM`, `MEDIA_POLL`, `HEVC_VIDEO_DUAL_UPLOAD`, ...). `albumParentKey` still works but is deprecated in favour of `association: { type: 'MEDIA_ALBUM', parent }`.
+- **Image polls** — polls can now carry images: pass `contentType: 'IMAGE'` and one SHA-256 digest per option in `optionImageHashes`, then send each option image with a `MEDIA_POLL` association to the poll. The option images show on the poll options.
+- **Channel edits and deletes** — channel posts can now be edited and deleted the way the official app does: `sendMessage(channel, { edit: key })` and `sendMessage(channel, { delete: key })`. Edits need the original message id; deletes also need its server id (from the publish ack or `messages.update`), and a delete waits for any outstanding publish ack first.
+- **Channel media uploads carry their handle** — channel images, videos and stickers now upload through the channel media path and send their `media_id`, so the server can match the post to its upload. Channel documents keep the regular path.
+
+### Fixes
+- **WhatsApp version bumped** — pinned version is now `[2,3000,1057620564]`; the version fallback now reads the live `baileys-version.json` instead of a dead URL.
+- **Call timeouts no longer lose the call** — a call that timed out used to wipe the cached offer, so the plain terminate that follows arrived without metadata. Timeouts keep the offer now, and the group JID and date are restored from it.
+- **Group tag removals emit their update** — removing a member tag previously emitted nothing because the handler required a label to be present. Removals now emit `group.member-tag.update` with an empty label.
+- **Privacy settings fetch no longer throws on empty results** — a missing privacy node used to crash the fetch. It now returns the cached settings (or an empty object) instead.
+- **Animated WebP stickers are detected** — sticker sends now auto-detect animated WebP from the file bytes, so an animated sticker animates without passing `isAnimated` by hand.
+- **Slow uploads get a full minute** — media uploads over the Node HTTP path now time out after 60 seconds of inactivity instead of hanging, and the file stream is destroyed on timeout so nothing leaks.
+- **Videos carry their length and size** — video sends now read duration, width and height from the file itself when the caller doesn't supply them, so the receiver sees the right length and dimensions. Cached uploads no longer let an `undefined` override wipe a stored duration.
+- **Own-device echoes keep their context** — messages sent from the linked phone arrived as `deviceSentMessage` and lost their outer context (associations, secrets). The whole outer context is now merged under the inner message, so HD pairs and edits sent from the phone keep working.
+
 # 1.9.5 (2026-12-07)
 
 ### Features

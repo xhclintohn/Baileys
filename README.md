@@ -89,7 +89,11 @@ A quick tour of what you get out of the box
 <details>
 <summary>Click to see all features</summary>
 
-- **Modern & Fast** — Latest WA version `[2,3000,1056658690]`, optimised pre-key upload (812 keys)
+- **Modern & Fast** — Latest WA version `[2,3000,1057620564]`, optimised pre-key upload (812 keys)
+- **HD Copies & Message Associations** — send an HD copy of an image/video with `association: { type: 'HD', parent: sent }`; Baileys waits for the standard copy's server ack, then links them so the receiver sees one message with an HD badge (26 association types supported)
+- **Image Polls** — polls with images: `contentType: 'IMAGE'` + `optionImageHashes`, then each option image with a `MEDIA_POLL` association
+- **Channel Edits & Deletes** — edit and delete channel posts like the official app (`{ edit: key }` / `{ delete: key }`)
+- **Security Hardening** — Noise certificate chain really verified, media host + MAC checks, link-preview SSRF protection, retry-receipt guard, stanza crash isolation (upstream security fixes)
 - **Group Music Status** — `sendGroupMusicStatus()` posts a group status video with an embedded song (title, artist, artwork) and the official player UI
 - **Premium Stickers** — send stickers with the premium flag (`premium: 1`) for animated Lottie `.was` stickers
 - **Status Reactions** — reactions to contacts' statuses land for both LID and phone-number contacts (addressing mode auto-aligned)
