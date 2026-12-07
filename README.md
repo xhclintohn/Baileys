@@ -12,7 +12,7 @@ If you find this project helpful, consider [following me on GitHub](https://gith
 
 </div>
 
-This is **toxic-baileys** — a feature-packed fork of the Baileys WhatsApp Web API. It adds LID identity mapping, AI group support, cross-platform interoperability, extended message types, and more reliable connection handling on top of upstream Baileys.
+This is **toxic-baileys** — a fork of the Baileys WhatsApp Web API, built for bots that run in real groups with real people. It does everything upstream Baileys does, plus the things bots actually need day to day: LID mapping so you always know who sent a message, view-once recovery, group statuses, channels, HD media, AI groups, chat themes and wallpapers, audio stickers, pairing codes, and the security fixes upstream hasn't shipped yet. Drop-in replacement for `@whiskeysockets/baileys` — same API, more of it works.
 
 **Maintainer:** xh_clinton
 
