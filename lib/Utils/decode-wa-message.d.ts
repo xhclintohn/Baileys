@@ -1,3 +1,4 @@
+import { proto } from '../../WAProto/index.js';
 import type { WAMessage } from '../Types/index.js';
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal.js';
 import { type BinaryNode } from '../WABinary/index.js';
@@ -36,6 +37,16 @@ export declare const extractAddressingContext: (stanza: BinaryNode) => {
     senderAlt: string | undefined;
     recipientAlt: string | undefined;
 };
+/**
+ * The sending device can put message-level context beside `deviceSentMessage`.
+ * Keep it on the unwrapped message so linked devices can resolve associations and message secrets.
+ */
+export declare const unwrapDeviceSentMessage: (msg: proto.IMessage) => proto.IMessage;
+/**
+ * Decode the received node as a message.
+ *
+ * @note this will only parse the message, not decrypt it
+ */
 export declare function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: string): {
     fullMessage: WAMessage;
     author: string;
