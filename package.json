@@ -81,11 +81,6 @@
     "protobufjs": "^7.4.0",
     "ws": "^8.18.0"
   },
-  "devDependencies": {
-    "@types/node": "^22.10.0",
-    "@types/ws": "^8.5.13",
-    "typescript": "^5.7.2"
-  },
   "optionalDependencies": {
     "jimp": "^0.16.13",
     "link-preview-js": "^3.0.0",
