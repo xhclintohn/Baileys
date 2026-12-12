@@ -1,3 +1,8 @@
+# 1.9.7 (2026-12-12)
+
+### Fixes
+- **Stream errors are mapped like WhatsApp Web** - a `<stream:error>` with no code used to fall back to `badSession` (500), so a harmless drop looked like a dead session and an app could wipe good credentials over it. The mapping now follows WhatsApp Web: a `<conflict>` of type `replaced` is `connectionReplaced` (440), any other conflict is `loggedOut` (401), a stream error with code 516 is `loggedOut`, every other code passes through as before, and a stream error with no code is `connectionLost` (408) so the socket simply reconnects with its credentials intact.
+
 # 1.9.6 (2026-12-07)
 
 ### Security
