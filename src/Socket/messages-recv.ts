@@ -1312,6 +1312,18 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 await msgRetryCache.set(key, newValue)
         }
 
+        const acceptRetryIds = async (ids: string[], participant: string) => {
+                const accepted: string[] = []
+                for (const id of ids) {
+                        if (id && (await willSendMessageAgain(id, participant))) {
+                                await updateSendMessageAgainCount(id, participant)
+                                accepted.push(id)
+                        }
+                }
+
+                return accepted
+        }
+
         const sendMessagesAgain = async (
                 key: WAMessageKey,
                 ids: string[],
@@ -1434,8 +1446,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 for (const [i, msg] of msgs.entries()) {
                         if (!ids[i]) continue
 
-                        if (msg && (await willSendMessageAgain(ids[i], participant))) {
-                                await updateSendMessageAgainCount(ids[i], participant)
+                        if (msg) {
                                 const msgRelayOpts: MessageRelayOptions = { messageId: ids[i] }
 
                                 if (sendToAll) {
@@ -1514,23 +1525,23 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         if (attrs.type === 'retry') {
                                                 key.participant = key.participant || attrs.from
                                                 const retryNode = getBinaryNodeChild(node, 'retry')
-                                                if (ids[0] && key.participant && (await willSendMessageAgain(ids[0], key.participant))) {
-                                                        if (key.fromMe) {
-                                                                try {
-                                                                        await updateSendMessageAgainCount(ids[0], key.participant)
-                                                                        logger.debug({ attrs, key }, 'recv retry request')
-                                                                        await sendMessagesAgain(key, ids, retryNode!, node)
-                                                                } catch (error: unknown) {
-                                                                        logger.error(
-                                                                                { key, ids, trace: error instanceof Error ? error.stack : 'Unknown error' },
-                                                                                'error in sending message again'
-                                                                        )
+                                                if (!key.fromMe) {
+                                                        logger.info({ attrs, key }, 'recv retry for not fromMe message')
+                                                } else if (key.participant) {
+                                                        try {
+                                                                const acceptedIds = await acceptRetryIds(ids, key.participant)
+                                                                if (acceptedIds.length) {
+                                                                        logger.debug({ attrs, key, ids: acceptedIds }, 'recv retry request')
+                                                                        await sendMessagesAgain(key, acceptedIds, retryNode!, node)
+                                                                } else {
+                                                                        logger.info({ attrs, key }, 'will not send message again, as sent too many times')
                                                                 }
-                                                        } else {
-                                                                logger.info({ attrs, key }, 'recv retry for not fromMe message')
+                                                        } catch (error: unknown) {
+                                                                logger.error(
+                                                                        { key, ids, trace: error instanceof Error ? error.stack : 'Unknown error' },
+                                                                        'error in sending message again'
+                                                                )
                                                         }
-                                                } else {
-                                                        logger.info({ attrs, key }, 'will not send message again, as sent too many times')
                                                 }
                                         }
                                 })

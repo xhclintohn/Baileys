@@ -151,6 +151,60 @@ const NEWSLETTER_MEDIA_TYPES = new Set([
 	'video'
 ])
 
+const MAX_ENC_MEDIA_TYPE_DEPTH = 10
+
+export const getEncMediaType = (message: proto.IMessage | null | undefined, depth = 0): string | undefined => {
+	if (!message || depth > MAX_ENC_MEDIA_TYPE_DEPTH) {
+		return undefined
+	}
+
+	const anyMessage = message as Record<string, any>
+	const wrapped =
+		message.deviceSentMessage ||
+		message.ephemeralMessage ||
+		message.groupMentionedMessage ||
+		message.viewOnceMessageV2Extension ||
+		message.viewOnceMessage ||
+		message.viewOnceMessageV2 ||
+		message.documentWithCaptionMessage ||
+		message.spoilerMessage ||
+		message.botInvokeMessage ||
+		message.associatedChildMessage ||
+		message.pollCreationOptionImageMessage
+	if (wrapped) {
+		return getEncMediaType(wrapped.message, depth + 1)
+	}
+
+	if (message.imageMessage) return 'image'
+	if (anyMessage.instantImageMessage) return 'instant_image'
+	if (anyMessage.instantVideoMessage) return 'instant_video'
+	if (message.stickerMessage) return 'sticker'
+	if (message.stickerPackMessage || anyMessage.audioStickerPackMessage) return 'sticker_pack'
+	if (message.lottieStickerMessage || message.audioStickerMessage) return 'sticker'
+	if (message.locationMessage) return message.locationMessage.isLive ? 'livelocation' : 'location'
+	if (message.liveLocationMessage) return 'livelocation'
+	if (message.contactMessage) return 'vcard'
+	if (message.contactsArrayMessage) return 'contact_array'
+	if (message.documentMessage) return 'document'
+	if (message.audioMessage) return message.audioMessage.ptt ? 'ptt' : 'audio'
+	if (message.videoMessage) return message.videoMessage.gifPlayback ? 'gif' : 'video'
+	if (message.ptvMessage) return 'ptv'
+	if (message.buttonsResponseMessage) return 'buttons_response'
+	if (message.listMessage) return 'list'
+	if (message.listResponseMessage) return 'list_response'
+	if (message.orderMessage) return 'order'
+	if (message.productMessage) return 'product'
+	if (message.groupInviteMessage || message.eventInviteMessage) return 'url'
+	if (message.interactiveResponseMessage) return 'native_flow_response'
+	if (message.messageHistoryBundle) return 'group_history'
+	if (message.musicMessage) return 'music'
+	if (message.albumMessage) return 'collection'
+	if (message.protocolMessage?.chatThemeSetting) return 'chat_theme'
+
+	const container = message.questionMessage || message.questionReplyMessage || message.newsletterAdminProfileMessage
+	return container ? getEncMediaType(container.message, depth + 1) : undefined
+}
+
 const getNewsletterMediaPayload = (message: proto.IMessage) => {
 	const key = getContentType(message)
 	const payload = key && message[key]
@@ -959,17 +1013,8 @@ export const makeMessagesSocket = (
 
                 const extraAttrs: BinaryNodeAttributes = {}
 
-                if (participant) {
-                        if (!isGroup && !isStatus) {
-                                additionalAttributes = { ...additionalAttributes, device_fanout: 'false' }
-                        }
-
-                        const { user, device } = jidDecode(participant.jid)!
-                        devices.push({
-                                user,
-                                device,
-                                jid: participant.jid
-                        })
+                if (participant && !isGroup && !isStatus) {
+                        additionalAttributes = { ...additionalAttributes, device_fanout: 'false' }
                 }
 
                 await authState.keys.transaction(async () => {
@@ -977,7 +1022,7 @@ export const makeMessagesSocket = (
 
                         const trackParentAck = !isRetryResend && !additionalAttributes?.edit && !newsletterMutation
 
-                        const mediaType = getMediaType(normalizeMessageContent(message) || message)
+                        const mediaType = getEncMediaType(message)
                         if (mediaType) {
                                 extraAttrs['mediatype'] = mediaType
                         }
@@ -1376,8 +1421,9 @@ export const makeMessagesSocket = (
                                         attrs: {
                                                 v: '2',
                                                 type,
-                                                ...extraAttrs,
-                                                count: participant!.count.toString()
+                                                count: participant!.count.toString(),
+                                                ...(extraAttrs['mediatype'] ? { mediatype: extraAttrs['mediatype'] } : {}),
+                                                ...(extraAttrs['decrypt-fail'] ? { 'decrypt-fail': extraAttrs['decrypt-fail'] } : {})
                                         },
                                         content: encryptedContent
                                 })
