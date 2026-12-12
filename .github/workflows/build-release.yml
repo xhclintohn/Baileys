@@ -1,0 +1,43 @@
+name: Build Toxic Baileys
+
+on:
+  push:
+    branches:
+      - test
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify build
+        run: |
+          test -f lib/index.js
+          test -f lib/index.d.ts
+
+      - name: Package
+        run: npm pack --ignore-scripts
+
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: toxic-baileys-package
+          path: "*.tgz"
+          if-no-files-found: error
