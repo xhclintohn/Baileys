@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -35,9 +35,18 @@ jobs:
       - name: Package
         run: npm pack --ignore-scripts
 
-      - name: Upload package
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: toxic-baileys-package
           path: "*.tgz"
           if-no-files-found: error
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: toxic-baileys-${{ github.run_number }}
+          name: Toxic Baileys prebuilt ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: false
+          files: "*.tgz"
