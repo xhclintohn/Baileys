@@ -12,6 +12,7 @@ import { type ChannelStatusOptions } from './channelStatus.js';
 import { ToxicHandler, type GroupMusicStatusContent, type GroupStatusOptions } from './groupStatus.js';
 export declare const PARTICIPANT_ENCRYPTION_BATCH_SIZE = 10;
 export declare function mapInBatches<T, R>(items: readonly T[], worker: (item: T) => Promise<R>, batchSize?: number): Promise<R[]>;
+export declare const getEncMediaType: (message: proto.IMessage | null | undefined, depth?: number) => string | undefined;
 export type PendingNewsletterAck = {
     mutation: boolean;
     result: Promise<BinaryNode | Boom>;
