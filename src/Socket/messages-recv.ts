@@ -1139,8 +1139,6 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 break
                         case 'link_code_companion_reg':
                                 const linkCodeCompanionReg = getBinaryNodeChild(node, 'link_code_companion_reg')
-                                if (linkCodeCompanionReg?.attrs.stage !== 'primary_hello') break
-
                                 const ref = toRequiredBuffer(getBinaryNodeChildBuffer(linkCodeCompanionReg, 'link_code_pairing_ref'))
                                 const primaryIdentityPublicKey = toRequiredBuffer(
                                         getBinaryNodeChildBuffer(linkCodeCompanionReg, 'primary_identity_pub')
@@ -1314,18 +1312,6 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 await msgRetryCache.set(key, newValue)
         }
 
-        const acceptRetryIds = async (ids: string[], participant: string) => {
-                const accepted: string[] = []
-                for (const id of ids) {
-                        if (id && (await willSendMessageAgain(id, participant))) {
-                                await updateSendMessageAgainCount(id, participant)
-                                accepted.push(id)
-                        }
-                }
-
-                return accepted
-        }
-
         const sendMessagesAgain = async (
                 key: WAMessageKey,
                 ids: string[],
@@ -1448,7 +1434,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 for (const [i, msg] of msgs.entries()) {
                         if (!ids[i]) continue
 
-                        if (msg) {
+                        if (msg && (await willSendMessageAgain(ids[i], participant))) {
+                                await updateSendMessageAgainCount(ids[i], participant)
                                 const msgRelayOpts: MessageRelayOptions = { messageId: ids[i] }
 
                                 if (sendToAll) {
@@ -1527,23 +1514,23 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         if (attrs.type === 'retry') {
                                                 key.participant = key.participant || attrs.from
                                                 const retryNode = getBinaryNodeChild(node, 'retry')
-                                                if (!key.fromMe) {
-                                                        logger.info({ attrs, key }, 'recv retry for not fromMe message')
-                                                } else if (key.participant) {
-                                                        try {
-                                                                const acceptedIds = await acceptRetryIds(ids, key.participant)
-                                                                if (acceptedIds.length) {
-                                                                        logger.debug({ attrs, key, ids: acceptedIds }, 'recv retry request')
-                                                                        await sendMessagesAgain(key, acceptedIds, retryNode!, node)
-                                                                } else {
-                                                                        logger.info({ attrs, key }, 'will not send message again, as sent too many times')
+                                                if (ids[0] && key.participant && (await willSendMessageAgain(ids[0], key.participant))) {
+                                                        if (key.fromMe) {
+                                                                try {
+                                                                        await updateSendMessageAgainCount(ids[0], key.participant)
+                                                                        logger.debug({ attrs, key }, 'recv retry request')
+                                                                        await sendMessagesAgain(key, ids, retryNode!, node)
+                                                                } catch (error: unknown) {
+                                                                        logger.error(
+                                                                                { key, ids, trace: error instanceof Error ? error.stack : 'Unknown error' },
+                                                                                'error in sending message again'
+                                                                        )
                                                                 }
-                                                        } catch (error: unknown) {
-                                                                logger.error(
-                                                                        { key, ids, trace: error instanceof Error ? error.stack : 'Unknown error' },
-                                                                        'error in sending message again'
-                                                                )
+                                                        } else {
+                                                                logger.info({ attrs, key }, 'recv retry for not fromMe message')
                                                         }
+                                                } else {
+                                                        logger.info({ attrs, key }, 'will not send message again, as sent too many times')
                                                 }
                                         }
                                 })
@@ -1641,6 +1628,12 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         if (msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT) {
                                                 const unavailableNode = getBinaryNodeChild(node, 'unavailable')
                                                 const unavailableType = unavailableNode?.attrs?.type
+                                                if (unavailableType === 'sender_drop') {
+                                                        msg.messageStubParameters = [NO_MESSAGE_FOUND_ERROR_TEXT, unavailableType]
+                                                        acked = true
+                                                        return sendMessageAck(node)
+                                                }
+
                                                 if (
                                                         unavailableType === 'bot_unavailable_fanout' ||
                                                         unavailableType === 'hosted_unavailable_fanout' ||
