@@ -77,6 +77,8 @@ import {
         getBinaryNodeChildUInt,
         isJidGroup,
         isJidNewsletter,
+        isHostedLidUser,
+        isHostedPnUser,
         isJidStatusBroadcast,
         isLidUser,
         isPnUser,
@@ -1781,7 +1783,13 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                                         type = 'peer_msg'
                                                 } else if (msg.key.fromMe) {
                                                         type = 'sender'
-                                                        if (isLidUser(msg.key.remoteJid!) || isLidUser(msg.key.remoteJidAlt)) {
+                                                        const remoteJid = msg.key.remoteJid ?? undefined
+                                                        if (
+                                                                isPnUser(remoteJid) ||
+                                                                isLidUser(remoteJid) ||
+                                                                isHostedPnUser(remoteJid) ||
+                                                                isHostedLidUser(remoteJid)
+                                                        ) {
                                                                 participant = author
                                                         }
                                                 } else if (!sendActiveReceipts) {
