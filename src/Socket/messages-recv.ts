@@ -1573,6 +1573,19 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 }
         }
 
+        const answerDecrypted = async (node: BinaryNode, sendDeliveryReceipt: () => Promise<void>) => {
+                try {
+                        await sendDeliveryReceipt()
+                } catch (error) {
+                        logger.error({ error, msgId: node.attrs.id }, 'failed to send delivery receipt')
+                        if (ws.isOpen) {
+                                await sendMessageAck(node).catch(ackErr =>
+                                        logger.error({ ackErr }, 'failed to ack message without receipt')
+                                )
+                        }
+                }
+        }
+
         const handleMessage = async (node: BinaryNode) => {
                 const encNode = getBinaryNodeChild(node, 'enc')
                 if (encNode?.attrs.type === 'msmsg') {
@@ -1776,12 +1789,19 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                                 }
 
                                                 acked = true
-                                                await sendReceipt(msg.key.remoteJid!, participant!, [msg.key.id!], type)
+                                                await answerDecrypted(node, () =>
+                                                        sendReceipt(msg.key.remoteJid!, participant!, [msg.key.id!], type)
+                                                )
 
                                                 const isAnyHistoryMsg = getHistoryMsg(msg.message!)
                                                 if (isAnyHistoryMsg) {
                                                         const jid = jidNormalizedUser(msg.key.remoteJid!)
-                                                        await sendReceipt(jid, undefined, [msg.key.id!], 'hist_sync')
+                                                        await sendReceipt(jid, undefined, [msg.key.id!], 'hist_sync').catch(error =>
+                                                                logger.error(
+                                                                        { error, msgId: msg.key.id },
+                                                                        'failed to send history sync receipt'
+                                                                )
+                                                        )
                                                 }
                                         } else {
                                                 acked = true
@@ -1796,7 +1816,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         })
                 } catch (error) {
                         logger.error({ error, node: binaryNodeToString(node) }, 'error in handling message')
-                        if (!acked) {
+                        if (!acked && ws.isOpen) {
                                 await sendMessageAck(node, NACK_REASONS.UnhandledError).catch(ackErr =>
                                         logger.error({ ackErr }, 'failed to ack message after error')
                                 )
