@@ -627,6 +627,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 const { key: msgKey } = fullMessage
                 const msgId = msgKey.id!
 
+                let retryCount: number
                 if (messageRetryManager) {
                         const key = `${msgId}:${msgKey?.participant}`
 
@@ -640,12 +641,12 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 return
                         }
 
-                        const retryCount = messageRetryManager.incrementRetryCount(msgId)
+                        retryCount = messageRetryManager.incrementRetryCount(msgId)
 
                         await msgRetryCache.set(key, retryCount)
                 } else {
                         const key = `${msgId}:${msgKey?.participant}`
-                        let retryCount = await getRetryCount(key, 0)
+                        retryCount = await getRetryCount(key, 0)
                         if (retryCount >= maxMsgRetryCount) {
                                 logger.debug({ retryCount, msgId }, 'reached retry limit, clearing')
                                 return
@@ -654,9 +655,6 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         retryCount += 1
                         await msgRetryCache.set(key, retryCount)
                 }
-
-                const key = `${msgId}:${msgKey?.participant}`
-                const retryCount = (await msgRetryCache.get<number>(key)) || 1
 
                 const { account, signedPreKey, signedIdentityKey: identityKey } = authState.creds
                 const fromJid = node.attrs.from!
