@@ -25,6 +25,8 @@ import {
 	isHostedLidUser,
 	isHostedPnUser,
 	isJidBroadcast,
+	isJidGroup,
+	isJidNewsletter,
 	isJidStatusBroadcast,
 	isLidUser,
 	jidDecode,
@@ -316,6 +318,35 @@ const processMessage = async (
 
 	const content = normalizeMessageContent(message.message)
 
+	if (isRealMsg && chat.id && !isJidGroup(chat.id) && !isJidBroadcast(chat.id) && !isJidNewsletter(chat.id)) {
+		const contentType = getContentType(content)
+		const msgContent = contentType ? content?.[contentType] : undefined
+		const contextInfo =
+			typeof msgContent === 'object' && msgContent !== null && 'contextInfo' in msgContent
+				? msgContent.contextInfo
+				: undefined
+		if (contextInfo) {
+			const hasExpiration =
+				Object.prototype.hasOwnProperty.call(contextInfo, 'expiration') &&
+				contextInfo.expiration !== undefined &&
+				contextInfo.expiration !== null
+			const hasSettingTs =
+				Object.prototype.hasOwnProperty.call(contextInfo, 'ephemeralSettingTimestamp') &&
+				contextInfo.ephemeralSettingTimestamp !== undefined &&
+				contextInfo.ephemeralSettingTimestamp !== null
+			if ((hasExpiration && contextInfo.expiration! > 0) || hasSettingTs) {
+				chat.ephemeralExpiration = contextInfo.expiration || null
+				if (hasSettingTs) {
+					chat.ephemeralSettingTimestamp = toNumber(contextInfo.ephemeralSettingTimestamp)
+				}
+
+				if (Object.prototype.hasOwnProperty.call(contextInfo, 'disappearingMode') && contextInfo.disappearingMode) {
+					chat.disappearingMode = contextInfo.disappearingMode
+				}
+			}
+		}
+	}
+
 	if ((isRealMsg || content?.reactionMessage?.key?.fromMe) && accountSettings?.unarchiveChats) {
 		chat.archived = false
 		chat.readOnly = false
@@ -432,6 +463,16 @@ const processMessage = async (
 					ephemeralSettingTimestamp: toNumber(message.messageTimestamp),
 					ephemeralExpiration: protocolMsg.ephemeralExpiration || null
 				})
+				break
+			case proto.Message.ProtocolMessage.Type.EPHEMERAL_SYNC_RESPONSE:
+				if (chat.id && !isJidGroup(chat.id)) {
+					Object.assign(chat, {
+						ephemeralSettingTimestamp: toNumber(protocolMsg.ephemeralSettingTimestamp || message.messageTimestamp),
+						ephemeralExpiration: protocolMsg.ephemeralExpiration || null,
+						...(protocolMsg.disappearingMode ? { disappearingMode: protocolMsg.disappearingMode } : {})
+					})
+				}
+
 				break
 			case proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE:
 				const response = protocolMsg.peerDataOperationRequestResponseMessage!
