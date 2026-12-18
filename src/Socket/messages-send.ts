@@ -1313,7 +1313,11 @@ export const makeMessagesSocket = (
                                         { nodes: meNodes, shouldIncludeDeviceIdentity: s1 },
                                         { nodes: otherNodes, shouldIncludeDeviceIdentity: s2 }
                                 ] = await Promise.all([
-                                        createParticipantNodes(meRecipients, meMsg || message, extraAttrs),
+                                        createParticipantNodes(
+                                                meRecipients,
+                                                additionalAttributes?.['category'] === 'peer' ? message : meMsg || message,
+                                                extraAttrs
+                                        ),
                                         createParticipantNodes(otherRecipients, message, extraAttrs, meMsg)
                                 ])
                                 participants.push(...meNodes)
