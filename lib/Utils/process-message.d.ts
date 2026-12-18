@@ -34,6 +34,13 @@ export declare function decryptPollVote({ encPayload, encIv }: proto.Message.IPo
 export declare function encryptPollVote({ selectedOptions }: {
     selectedOptions: Uint8Array[];
 }, { pollCreatorJid, pollMsgId, pollEncKey, voterJid }: PollContext): proto.Message.IPollEncValue;
+export declare function buildPollAddOptionMessage(key: WAMessageKey, optionName: string, messageSecret: Uint8Array, originalSender: string, addonSender: string): proto.IMessage;
+export declare function decryptPollAddOptionMessage({ encPayload, encIv }: proto.Message.ISecretEncryptedMessage, { pollCreatorJid, pollMsgId, pollEncKey, addonSenderJid }: {
+    pollCreatorJid: string;
+    pollMsgId: string;
+    pollEncKey: Uint8Array;
+    addonSenderJid: string;
+}): proto.Message;
 export declare function decryptEventResponse({ encPayload, encIv }: proto.Message.IPollEncValue, { eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext): proto.Message.EventResponseMessage;
 declare const processMessage: (message: WAMessage, { shouldProcessHistoryMsg, placeholderResendCache, ev, creds, signalRepository, keyStore, logger, options, getMessage, enqueueHistoryChunk }: ProcessMessageContext) => Promise<void>;
 export default processMessage;

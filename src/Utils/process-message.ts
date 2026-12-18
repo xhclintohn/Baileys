@@ -263,6 +263,79 @@ export function encryptPollVote(
 	}
 }
 
+export function buildPollAddOptionMessage(
+	key: WAMessageKey,
+	optionName: string,
+	messageSecret: Uint8Array,
+	originalSender: string,
+	addonSender: string
+): proto.IMessage {
+	if (!key.id) {
+		throw new Boom('Poll add-option requires the poll message ID', { statusCode: 400 })
+	}
+
+	if (!optionName) {
+		throw new Boom('Poll add-option requires an option name', { statusCode: 400 })
+	}
+
+	const sign = Buffer.concat([
+		Buffer.from(key.id),
+		Buffer.from(jidNormalizedUser(originalSender)),
+		Buffer.from(jidNormalizedUser(addonSender)),
+		Buffer.from('Poll Add Option'),
+		new Uint8Array([1])
+	])
+	const key0 = hmacSign(messageSecret, new Uint8Array(32), 'sha256')
+	const encKey = hmacSign(sign, key0, 'sha256')
+	const aad = Buffer.from(`${key.id}\u0000${jidNormalizedUser(addonSender)}`)
+	const plaintext = proto.Message.encode({
+		pollAddOptionMessage: {
+			pollCreationMessageKey: key,
+			addOption: { optionName }
+		}
+	}).finish()
+	const encIv = randomBytes(12)
+	const encPayload = aesEncryptGCM(plaintext, encKey, encIv, aad)
+	return {
+		secretEncryptedMessage: {
+			targetMessageKey: key,
+			secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.POLL_ADD_OPTION,
+			encPayload,
+			encIv
+		},
+		messageContextInfo: {
+			messageSecret: randomBytes(32),
+			messageAssociation: {
+				associationType: 20 as proto.MessageAssociation.AssociationType,
+				parentMessageKey: key
+			}
+		}
+	}
+}
+
+export function decryptPollAddOptionMessage(
+	{ encPayload, encIv }: proto.Message.ISecretEncryptedMessage,
+	{
+		pollCreatorJid,
+		pollMsgId,
+		pollEncKey,
+		addonSenderJid
+	}: { pollCreatorJid: string; pollMsgId: string; pollEncKey: Uint8Array; addonSenderJid: string }
+) {
+	const sign = Buffer.concat([
+		Buffer.from(pollMsgId),
+		Buffer.from(jidNormalizedUser(pollCreatorJid)),
+		Buffer.from(jidNormalizedUser(addonSenderJid)),
+		Buffer.from('Poll Add Option'),
+		new Uint8Array([1])
+	])
+	const key0 = hmacSign(pollEncKey, new Uint8Array(32), 'sha256')
+	const decKey = hmacSign(sign, key0, 'sha256')
+	const aad = Buffer.from(`${pollMsgId}\u0000${jidNormalizedUser(addonSenderJid)}`)
+	const decrypted = aesDecryptGCM(encPayload!, decKey, encIv!, aad)
+	return proto.Message.decode(decrypted)
+}
+
 export function decryptEventResponse(
 	{ encPayload, encIv }: proto.Message.IPollEncValue,
 	{ eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext

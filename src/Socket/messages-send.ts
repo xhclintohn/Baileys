@@ -29,6 +29,7 @@ import {
         assertMeId,
         assertMediaContent,
         bindWaitForEvent,
+        buildPollAddOptionMessage,
         decryptMediaRetryData,
         encodeNewsletterMessage,
         encodeSignedDeviceIdentity,
@@ -1804,7 +1805,8 @@ export const makeMessagesSocket = (
                         normalizedMessage.pollCreationMessageV5 ||
                         normalizedMessage.pollResultSnapshotMessage ||
                         normalizedMessage.pollResultSnapshotMessageV3 ||
-                        normalizedMessage.pollUpdateMessage
+                        normalizedMessage.pollUpdateMessage ||
+                        Number(normalizedMessage.secretEncryptedMessage?.secretEncType) === 5
                 ) {
                         return 'poll'
                 }
@@ -2487,6 +2489,58 @@ export const makeMessagesSocket = (
 		return fullMsg
 	}
 
+	const buildPollAddOptionContent = async (
+		jid: string,
+		key: WAMessageKey,
+		optionName: string,
+		messageSecret?: Uint8Array
+	) => {
+		if (!isJidGroup(jid)) {
+			throw new Boom('Poll add-option is only supported in groups', { statusCode: 400 })
+		}
+
+		if (!key?.id || !optionName || optionName.length > 255) {
+			throw new Boom('Poll add-option requires the poll message key and an option name up to 255 characters', {
+				statusCode: 400
+			})
+		}
+
+		if (messageSecret && messageSecret.length !== 32) {
+			throw new Boom('poll add-option messageSecret must be 32 bytes', { statusCode: 400 })
+		}
+
+		let secret = messageSecret
+		if (!secret) {
+			const stored = await config.getMessage(key).catch(() => undefined)
+			const storedSecret = stored?.messageContextInfo?.messageSecret
+			secret = storedSecret?.length === 32 ? storedSecret : undefined
+		}
+
+		if (!secret) {
+			throw new Boom('Poll message secret not found; pass messageSecret', { statusCode: 400 })
+		}
+
+		const me = authState.creds.me
+		const addonSender = me?.lid || me?.id
+		if (!addonSender) {
+			throw new Boom('Not authenticated', { statusCode: 401 })
+		}
+
+		const forms = key.fromMe
+			? [addonSender]
+			: [key.participant, key.participantAlt, key.remoteJid, key.remoteJidAlt].filter(Boolean)
+		let originalSender = forms.find(form => isLidUser(form!)) ?? forms[0]
+		if (!originalSender || originalSender.endsWith('@g.us')) {
+			throw new Boom('Poll add-option requires the poll creator in the message key', { statusCode: 400 })
+		}
+
+		if (isPnUser(originalSender)) {
+			originalSender = (await getLIDForPN(originalSender).catch(() => null)) ?? originalSender
+		}
+
+		return buildPollAddOptionMessage(key, optionName, secret, originalSender, addonSender)
+	}
+
         return {
                 ...sock,
                 issuePrivacyTokens,
@@ -2820,10 +2874,24 @@ export const makeMessagesSocket = (
                                         }
                                 }
 
-                                const fullMsg = await generateWAMessage(jid, content, {
+                                const pollAddOption =
+                                        'addPollOption' in content && content.addPollOption
+                                                ? {
+                                                          key: content.addPollOption.key,
+                                                          optionName: content.addPollOption.optionName,
+                                                          messageSecret: content.addPollOption.messageSecret
+                                                  }
+                                                : 'pollAddOption' in content && content.pollAddOption
+                                                  ? {
+                                                            key: content.pollAddOption.pollCreationMessageKey,
+                                                            optionName: content.pollAddOption.option,
+                                                            messageSecret: content.pollAddOption.messageSecret
+                                                    }
+                                                  : undefined
+                                const generationOptions = {
                                         logger,
                                         userJid,
-                                        getUrlInfo: text =>
+                                        getUrlInfo: (text: string) =>
                                                 getUrlInfo(text, {
                                                         thumbnailWidth: linkPreviewImageThumbnailWidth,
                                                         fetchOpts: {
@@ -2840,7 +2908,19 @@ export const makeMessagesSocket = (
                                         options: config.options,
                                         messageId: generateMessageIDV2(sock.user?.id),
                                         ...options
-                                })
+                                }
+                                const fullMsg = pollAddOption
+                                        ? generateWAMessageFromContent(
+                                                  jid,
+                                                  await buildPollAddOptionContent(
+                                                          jid,
+                                                          pollAddOption.key,
+                                                          pollAddOption.optionName,
+                                                          pollAddOption.messageSecret
+                                                  ),
+                                                  generationOptions
+                                          )
+                                        : await generateWAMessage(jid, content, generationOptions)
                                 if (associationType !== undefined && parentKey) {
                                         associateMessage(fullMsg, associationType, parentKey, !!newsletterTargetId, jid)
                                 }
@@ -2848,6 +2928,7 @@ export const makeMessagesSocket = (
                                 const isEventMsg = 'event' in content && !!content.event
                                 const isPinMsg = 'pin' in content && !!content.pin
                                 const isPollMessage = 'poll' in content && !!content.poll
+                                const isPollAddOption = !!pollAddOption
                                 const additionalAttributes: BinaryNodeAttributes = {}
                                 const additionalNodes: BinaryNode[] = []
                                 if (newsletterTargetId) {
@@ -2880,6 +2961,14 @@ export const makeMessagesSocket = (
                                                 tag: 'meta',
                                                 attrs: {
                                                         polltype: 'creation'
+                                                }
+                                        } as BinaryNode)
+                                } else if (isPollAddOption) {
+                                        additionalNodes.push({
+                                                tag: 'meta',
+                                                attrs: {
+                                                        message_association_type: 'poll_add_option',
+                                                        polltype: 'add_option'
                                                 }
                                         } as BinaryNode)
                                 } else if (isEventMsg) {

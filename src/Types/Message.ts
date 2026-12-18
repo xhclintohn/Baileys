@@ -149,6 +149,7 @@ export type PollMessageOptions = {
 export type PollAddOptionOptions = {
         pollCreationMessageKey: WAMessageKey
         option: string
+        messageSecret?: Uint8Array
 }
 
 export type EventMessageOptions = {
@@ -384,6 +385,13 @@ export type AnyRegularMessageContent = (
                         Editable)
         | {
                         pollAddOption: PollAddOptionOptions
+          }
+        | {
+                        addPollOption: {
+                                key: WAMessageKey
+                                optionName: string
+                                messageSecret?: Uint8Array
+                        }
           }
         | {
                         pollUpdateMessage: proto.Message.IPollUpdateMessage

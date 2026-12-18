@@ -670,18 +670,8 @@ export const generateWAMessageContent = async (
 				m.pollCreationMessage = pollCreationMessage
 			}
 		}
-	} else if (hasNonNullishProperty(message, 'pollAddOption')) {
-		if (!message.pollAddOption.option) {
-			throw new Boom('pollAddOption needs an option', { statusCode: 400 })
-		}
-
-		m.pollAddOptionMessage = {
-			pollCreationMessageKey: message.pollAddOption.pollCreationMessageKey,
-			addOption: {
-				optionName: message.pollAddOption.option,
-				optionHash: sha256(Buffer.from(message.pollAddOption.option)).toString()
-			}
-		}
+	} else if (hasNonNullishProperty(message, 'pollAddOption') || hasNonNullishProperty(message, 'addPollOption')) {
+		throw new Boom('poll add-option can only be sent through sendMessage', { statusCode: 400 })
 	} else if (hasNonNullishProperty(message, 'pollUpdateMessage')) {
 		m.pollUpdateMessage = message.pollUpdateMessage
 	} else if (hasNonNullishProperty(message, 'pollAddOptionMessage')) {
