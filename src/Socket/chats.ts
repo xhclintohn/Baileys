@@ -878,24 +878,18 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		const me = authState.creds.me!
 		const isAvailableType = type === 'available'
 		if (isAvailableType || type === 'unavailable') {
-			if (!me.name) {
-				logger.warn('no name present, ignoring presence update request...')
-				return
-			}
-
 			ev.emit('connection.update', { isOnline: isAvailableType })
 
 			if (isAvailableType) {
 				void sendUnifiedSession()
 			}
 
-			await sendNode({
-				tag: 'presence',
-				attrs: {
-					name: me.name.replace(/@/g, ''),
-					type
-				}
-			})
+			const attrs: BinaryNode['attrs'] = { type }
+			if (me.name) {
+				attrs.name = me.name.replace(/@/g, '')
+			}
+
+			await sendNode({ tag: 'presence', attrs })
 		} else {
 			const { server } = jidDecode(toJid)!
 			const isLid = server === 'lid'
