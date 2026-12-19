@@ -38,6 +38,7 @@ export interface GroupMetadata {
 	announce?: boolean
 	memberAddMode?: boolean
 	joinApprovalMode?: boolean
+	suspended?: boolean
 	isCommunity?: boolean
 	isCommunityAnnounce?: boolean
 	size?: number

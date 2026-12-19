@@ -551,8 +551,10 @@ function append<E extends BufferableEvent>(
 			const groupUpdates = eventData as BaileysEventMap['groups.update']
 			for (const update of groupUpdates) {
 				const id = update.id!
-				const groupUpdate = data.groupUpdates[id] || {}
-				data.groupUpdates[id] = Object.assign(groupUpdate, trimUndefined(update))
+				const existing = data.groupUpdates[id]
+				data.groupUpdates[id] = existing
+					? { ...existing, author: undefined, authorPn: undefined, authorUsername: undefined, ...update }
+					: { ...update }
 			}
 
 			break
