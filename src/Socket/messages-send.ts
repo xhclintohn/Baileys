@@ -108,6 +108,7 @@ import {
         S_WHATSAPP_NET
 } from '../WABinary'
 import { USyncQuery, USyncUser } from '../WAUSync'
+import { deviceCacheKey, matchesDeviceRoster } from './device-cache'
 import { type ChannelStatusOptions, sendChannelStatus } from './channelStatus.js'
 import {
 	cancelPaymentRequest,
@@ -258,7 +259,7 @@ export const makeMessagesSocket = (
 
         const userDevicesCache =
                 config.userDevicesCache ||
-                new NodeCache<JidWithDevice[]>({
+                new NodeCache<FullJid[]>({
                         stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES,
                         useClones: false
                 })
@@ -389,7 +390,7 @@ export const makeMessagesSocket = (
 
                 const toFetch: string[] = []
 
-                const jidsWithUser = jids
+                const requests = jids
                         .map(jid => {
                                 const decoded = jidDecode(jid)
                                 const user = decoded?.user
@@ -410,30 +411,30 @@ export const makeMessagesSocket = (
                                 }
 
                                 jid = jidNormalizedUser(jid)
-                                return { jid, user }
+                                return decoded ? { jid, key: deviceCacheKey(decoded) } : null
                         })
                         .filter(jid => jid !== null)
 
                 let mgetDevices: undefined | Record<string, FullJid[] | undefined>
 
                 if (useCache && userDevicesCache.mget) {
-                        const usersToFetch = jidsWithUser.map(j => j?.user).filter(Boolean) as string[]
+                        const usersToFetch = requests.map(j => j.key)
                         mgetDevices = await userDevicesCache.mget(usersToFetch)
                 }
 
-                for (const { jid, user } of jidsWithUser) {
+                for (const { jid, key } of requests) {
                         if (useCache) {
                                 const devices =
-                                        mgetDevices?.[user!] ||
-                                        (userDevicesCache.mget ? undefined : ((await userDevicesCache.get(user!)) as FullJid[]))
-                                if (devices) {
+                                        mgetDevices?.[key] ||
+                                        (userDevicesCache.mget ? undefined : await userDevicesCache.get(key))
+                                if (devices && matchesDeviceRoster(key, devices)) {
                                         const devicesWithJid = devices.map(d => ({
                                                 ...d,
                                                 jid: jidEncode(d.user, d.server, d.device)
                                         }))
                                         deviceResults.push(...devicesWithJid)
 
-                                        logger.trace({ user }, 'using cache for devices')
+                                        logger.trace({ key }, 'using cache for devices')
                                 } else {
                                         toFetch.push(jid)
                                 }
@@ -444,14 +445,6 @@ export const makeMessagesSocket = (
 
                 if (!toFetch.length) {
                         return deviceResults
-                }
-
-                const requestedLidUsers = new Set<string>()
-                for (const jid of toFetch) {
-                        if (isLidUser(jid) || isHostedLidUser(jid)) {
-                                const user = jidDecode(jid)?.user
-                                if (user) requestedLidUsers.add(user)
-                        }
                 }
 
                 const query = new USyncQuery().withContext('message').withDeviceProtocol().withLIDProtocol()
@@ -484,36 +477,12 @@ export const makeMessagesSocket = (
                                 authState.creds.me!.lid!,
                                 ignoreZeroDevices
                         )
-                        const deviceMap: { [_: string]: FullJid[] } = {}
+                        const deviceMap: Record<string, FullJid[]> = {}
 
                         for (const item of extracted) {
-                                deviceMap[item.user] = deviceMap[item.user] || []
-                                deviceMap[item.user]?.push(item)
-                        }
-
-                        for (const [user, userDevices] of Object.entries(deviceMap)) {
-                                const isLidUser = requestedLidUsers.has(user)
-
-                                for (const item of userDevices) {
-                                        const finalJid = isLidUser
-                                                ? jidEncode(user, item.server, item.device)
-                                                : jidEncode(item.user, item.server, item.device)
-
-                                        deviceResults.push({
-                                                ...item,
-                                                jid: finalJid
-                                        })
-
-                                        logger.debug(
-                                                {
-                                                        user: item.user,
-                                                        device: item.device,
-                                                        finalJid,
-                                                        usedLid: isLidUser
-                                                },
-                                                'Processed device with LID priority'
-                                        )
-                                }
+                                const key = deviceCacheKey(item)
+                                ;(deviceMap[key] ??= []).push(item)
+                                deviceResults.push({ ...item, jid: jidEncode(item.user, item.server, item.device) })
                         }
 
                         await devicesMutex.mutex(async () => {
@@ -527,9 +496,10 @@ export const makeMessagesSocket = (
                         })
 
                         const userDeviceUpdates: { [userId: string]: string[] } = {}
-                        for (const [userId, devices] of Object.entries(deviceMap)) {
-                                if (devices && devices.length > 0) {
-                                        userDeviceUpdates[userId] = devices.map(d => d.device?.toString() || '0')
+                        for (const [key, devices] of Object.entries(deviceMap)) {
+                                const first = devices[0]
+                                if (first && isPnUser(key)) {
+                                        userDeviceUpdates[first.user] = devices.map(d => String(d.device ?? 0))
                                 }
                         }
 
@@ -1149,7 +1119,19 @@ export const makeMessagesSocket = (
                                 }
 
                                 const additionalDevices = await getUSyncDevices(participantsList, !!useUserDevicesCache, false)
-                                devices.push(...additionalDevices)
+                                const senderDevice = jidDecode(meId)!.device ?? 0
+                                const meLidUser = meLid ? jidDecode(meLid)?.user : undefined
+                                const mePnUser = jidDecode(meId)?.user
+                                for (const device of additionalDevices) {
+                                        const decodedDevice = jidDecode(device.jid)
+                                        const lidDomain =
+                                                decodedDevice?.server === 'lid' || decodedDevice?.server === 'hosted.lid'
+                                        const ownUser = lidDomain ? meLidUser : mePnUser
+                                        const isOwn = !!ownUser && decodedDevice?.user === ownUser
+                                        if ((device.device ?? 0) !== senderDevice || !isOwn) {
+                                                devices.push(device)
+                                        }
+                                }
 
                                 if (isGroup) {
                                         additionalAttributes = {
