@@ -1,8 +1,8 @@
 {
   "name": "toxic-baileys",
   "type": "module",
-  "version": "1.9.7",
-  "description": "A Baileys fork for WhatsApp bots that work in the real world — LID mapping, view-once recovery, group statuses, channels, HD media and hardened security, on top of upstream Baileys.",
+  "version": "1.9.8",
+  "description": "A Baileys fork based on the official Baileys, improved with extra features.",
   "keywords": [
     "whatsapp",
     "baileys",

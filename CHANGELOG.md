@@ -1,3 +1,8 @@
+# 1.9.8 (2026-12-20)
+
+### Documentation
+- **Cleaner README** - emoji use minimised to only where it helps, matching the GitHub README. Repository description simplified. No code changes from 1.9.7.
+
 # 1.9.7 (2026-12-20)
 
 ### Features
