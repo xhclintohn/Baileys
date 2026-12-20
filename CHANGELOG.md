@@ -1,3 +1,8 @@
+# 1.9.9 (2026-12-20)
+
+### Documentation
+- **npm README fixed** - the cleaned README now shows on the npm package page like it does on GitHub. No code changes from 1.9.8.
+
 # 1.9.8 (2026-12-20)
 
 ### Documentation
