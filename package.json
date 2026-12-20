@@ -1,7 +1,7 @@
 {
   "name": "toxic-baileys",
   "type": "module",
-  "version": "1.9.8",
+  "version": "1.9.9",
   "description": "A Baileys fork based on the official Baileys, improved with extra features.",
   "keywords": [
     "whatsapp",
