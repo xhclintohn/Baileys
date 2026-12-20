@@ -146,6 +146,19 @@ export type PollMessageOptions = {
         toAnnouncementGroup?: boolean
 }
 
+export type StickerReactionOptions = {
+        key: WAMessageKey
+        sticker: WAMediaUpload
+        isAnimated?: boolean
+        isAiSticker?: boolean
+        isAvatar?: boolean
+        isLottie?: boolean
+        premium?: number
+        accessibilityLabel?: string
+        width?: number
+        height?: number
+}
+
 export type PollAddOptionOptions = {
         pollCreationMessageKey: WAMessageKey
         option: string
@@ -413,6 +426,8 @@ export type AnyRegularMessageContent = (
                         location: WALocationMessage
           }
         | { react: proto.Message.IReactionMessage }
+        | { reactSticker: StickerReactionOptions }
+        | { stickerReact: StickerReactionOptions }
         | {
                         buttonReply: ButtonReplyInfo
                         type: 'template' | 'plain'

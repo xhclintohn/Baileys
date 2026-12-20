@@ -57,6 +57,7 @@ import {
         prepareWAMessageMedia,
         promiseTimeout,
         sha256,
+        stickerReactionContent,
         unixTimestampSeconds
 } from '../Utils'
 import { getUrlInfo } from '../Utils/link-preview'
@@ -2714,6 +2715,18 @@ export const makeMessagesSocket = (
                                 await groupToggleEphemeral(jid, value)
                         } else {
                                 const { quoted } = options as any
+                                const stickerReaction =
+                                        'reactSticker' in content && content.reactSticker
+                                                ? content.reactSticker
+                                                : 'stickerReact' in content && content.stickerReact
+                                                  ? content.stickerReact
+                                                  : undefined
+                                if (stickerReaction) {
+                                        delete (content as any).reactSticker
+                                        delete (content as any).stickerReact
+                                        Object.assign(content, stickerReactionContent(stickerReaction))
+                                }
+
                                 const toxicType = toxicHandler.detectType(content as any)
                                 if (toxicType) {
                                         switch (toxicType) {
@@ -2777,7 +2790,9 @@ export const makeMessagesSocket = (
                                         const isVideo = 'video' in content
 
                                         const expectedContent =
-                                                type === 'HD'
+                                                type === 'STICKER_ANNOTATION'
+                                                        ? !('sticker' in content) && 'sticker'
+                                                        : type === 'HD'
                                                         ? !isImage && !isVideo && 'image or video'
                                                         : type.endsWith('_VIDEO_DUAL_UPLOAD')
                                                                 ? !isVideo && 'video'

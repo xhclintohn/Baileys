@@ -91,6 +91,7 @@ A quick tour of what you get out of the box
 
 - **Modern & Fast** — Latest WA version `[2,3000,1057620564]`, optimised pre-key upload (812 keys)
 - **HD Copies & Message Associations** — send an HD copy of an image/video with `association: { type: 'HD', parent: sent }`; Baileys waits for the standard copy's server ack, then links them so the receiver sees one message with an HD badge (26 association types supported)
+- **Sticker Reactions** - react to a message with a sticker: `sendMessage(jid, { reactSticker: { key: msg.key, sticker: { url: './sticker.webp' } } })`; incoming ones emit `messages.sticker-reaction` (remove yours by deleting the reaction message's own key)
 - **Image Polls** — polls with images: `contentType: 'IMAGE'` + `optionImageHashes`, then each option image with a `MEDIA_POLL` association
 - **Channel Edits & Deletes** — edit and delete channel posts like the official app (`{ edit: key }` / `{ delete: key }`)
 - **Security Hardening** — Noise certificate chain really verified, media host + MAC checks, link-preview SSRF protection, retry-receipt guard, stanza crash isolation (upstream security fixes)

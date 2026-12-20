@@ -19,7 +19,7 @@ import type {
 	WAMessageKey
 } from '../Types'
 import { WAMessageStubType } from '../Types'
-import { getContentType, normalizeMessageContent } from '../Utils/messages'
+import { getContentType, getStickerReaction, normalizeMessageContent } from '../Utils/messages'
 import {
 	areJidsSameUser,
 	isHostedLidUser,
@@ -146,6 +146,11 @@ export const cleanMessage = (message: WAMessage, meId: string, meLid: string) =>
 		normaliseKey(content.reactionMessage.key!)
 	}
 
+	const stickerReaction = getStickerReaction(message.message)
+	if (stickerReaction) {
+		normaliseKey(stickerReaction.key)
+	}
+
 	if (content?.pollUpdateMessage) {
 		normaliseKey(content.pollUpdateMessage.pollCreationMessageKey!)
 	}
@@ -173,6 +178,7 @@ export const isRealMessage = (message: WAMessage) => {
 		hasSomeContent &&
 		!normalizedContent?.protocolMessage &&
 		!normalizedContent?.reactionMessage &&
+		!getStickerReaction(message.message) &&
 		!normalizedContent?.pollUpdateMessage
 	)
 }
@@ -639,6 +645,14 @@ const processMessage = async (
 					}
 				}
 		}
+	} else if (getStickerReaction(message.message)) {
+		const stickerReaction = getStickerReaction(message.message)!
+		ev.emit('messages.sticker-reaction', [
+			{
+				key: stickerReaction.key,
+				stickerReaction: { key: message.key, stickerMessage: stickerReaction.stickerMessage }
+			}
+		])
 	} else if (content?.reactionMessage) {
 		const reaction: proto.IReaction = {
 			...content.reactionMessage,

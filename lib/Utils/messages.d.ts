@@ -1,6 +1,6 @@
 import { type Transform } from 'stream';
 import { proto } from '../../WAProto/index.js';
-import type { AnyMediaMessageContent, AnyMessageContent, MessageContentGenerationOptions, MessageGenerationOptions, MessageGenerationOptionsFromContent, MessageUserReceipt, WAMessage, WAMessageContent, WAMessageKey } from '../Types/index.js';
+import type { AnyMediaMessageContent, AnyMessageContent, MessageContentGenerationOptions, MessageGenerationOptions, MessageGenerationOptionsFromContent, StickerReactionOptions, MessageUserReceipt, WAMessage, WAMessageContent, WAMessageKey } from '../Types/index.js';
 import type { ILogger } from './logger.js';
 import { type MediaDownloadOptions } from './messages-media.js';
 type ExtractByKey<T, K extends PropertyKey> = T extends Record<K, any> ? T : never;
@@ -16,6 +16,12 @@ export declare const generateWAMessage: (jid: string, content: AnyMessageContent
 export declare const getContentType: (content: proto.IMessage | undefined) => keyof proto.IMessage | undefined;
 export declare const FUTURE_PROOF_MESSAGE_KEYS: readonly ["acp2SettingMessage", "associatedChildMessage", "audioStickerMessage", "botForwardedMessage", "botGroupParticipantMessage", "botInvokeMessage", "botPlatformRegistrationSuccessMessage", "botTaskMessage", "documentWithCaptionMessage", "editedMessage", "ephemeralMessage", "eventCoverImage", "groupMentionedMessage", "groupStatusMentionMessage", "groupStatusMessage", "groupStatusMessageV2", "limitSharingMessage", "lottieStickerMessage", "newsletterAdminProfileMessage", "newsletterAdminProfileMessageV2", "newsletterAdminProfileStatusMessage", "newsletterScheduledMessage", "pollCreationMessageV4", "pollCreationOptionImageMessage", "questionMessage", "questionReplyMessage", "spoilerMessage", "statusAddYours", "statusMentionMessage", "viewOnceMessage", "viewOnceMessageV2", "viewOnceMessageV2Extension"];
 export declare const normalizeMessageContent: (content: WAMessageContent | null | undefined) => WAMessageContent | undefined;
+export declare const stickerReactionContent: (options: StickerReactionOptions) => AnyMessageContent;
+export declare const getStickerReaction: (message: WAMessageContent | null | undefined) => {
+    key: WAMessageKey;
+    stickerMessage: proto.Message.IStickerMessage;
+} | undefined;
+export declare const isStickerReactionMessage: (message: WAMessageContent | null | undefined) => boolean;
 export declare const isViewOnceMessage: (content: WAMessageContent | null | undefined) => boolean;
 export declare const extractMessageContent: (content: WAMessageContent | undefined | null) => WAMessageContent | undefined;
 export declare const getDevice: (id: string) => "web" | "unknown" | "android" | "ios" | "desktop";

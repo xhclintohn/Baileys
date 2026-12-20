@@ -18,6 +18,7 @@ import type {
 	MessageContentGenerationOptions,
 	MessageGenerationOptions,
 	MessageGenerationOptionsFromContent,
+	StickerReactionOptions,
 	MessageUserReceipt,
 	MessageWithContextInfo,
 	WAMediaUpload,
@@ -670,6 +671,8 @@ export const generateWAMessageContent = async (
 				m.pollCreationMessage = pollCreationMessage
 			}
 		}
+	} else if (hasNonNullishProperty(message, 'reactSticker') || hasNonNullishProperty(message, 'stickerReact')) {
+		throw new Boom('sticker reaction can only be sent through sendMessage', { statusCode: 400 })
 	} else if (hasNonNullishProperty(message, 'pollAddOption') || hasNonNullishProperty(message, 'addPollOption')) {
 		throw new Boom('poll add-option can only be sent through sendMessage', { statusCode: 400 })
 	} else if (hasNonNullishProperty(message, 'pollUpdateMessage')) {
@@ -1092,6 +1095,36 @@ export const normalizeMessageContent = (content: WAMessageContent | null | undef
 
 	return content
 }
+
+export const stickerReactionContent = (options: StickerReactionOptions): AnyMessageContent => {
+	if (!options?.key?.id || !options?.key?.remoteJid) {
+		throw new Boom('Sticker reaction requires the target message key', { statusCode: 400 })
+	}
+
+	if (!options.sticker) {
+		throw new Boom('Sticker reaction requires a sticker', { statusCode: 400 })
+	}
+
+	const { key, ...sticker } = options
+	return { ...sticker, association: { type: 'STICKER_ANNOTATION', parent: key } }
+}
+
+export const getStickerReaction = (message: WAMessageContent | null | undefined) => {
+	const normalized = normalizeMessageContent(message)
+	const association =
+		normalized?.messageContextInfo?.messageAssociation ?? message?.messageContextInfo?.messageAssociation
+	if (
+		Number(association?.associationType) !== proto.MessageAssociation.AssociationType.STICKER_ANNOTATION ||
+		!association?.parentMessageKey?.id ||
+		!normalized?.stickerMessage
+	) {
+		return undefined
+	}
+
+	return { key: association.parentMessageKey as WAMessageKey, stickerMessage: normalized.stickerMessage }
+}
+
+export const isStickerReactionMessage = (message: WAMessageContent | null | undefined) => !!getStickerReaction(message)
 
 export const isViewOnceMessage = (content: WAMessageContent | null | undefined) => {
 	const inner = content?.ephemeralMessage?.message ?? content
