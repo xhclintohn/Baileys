@@ -49,6 +49,7 @@ This is **toxic-baileys** — a fork of the Baileys WhatsApp Web API, built for 
 - [💬 Sending Messages](#-sending-messages)
   - [Basic Messages](#basic-messages)
   - [Media Messages](#media-messages)
+  - [Sticker Reactions](#sticker-reactions)
   - [Interactive Messages](#interactive-messages)
   - [Album Messages](#album-messages)
   - [Audio Stickers](#audio-stickers)
@@ -966,6 +967,69 @@ await sock.sendMessage(jid, { document: { url: './file.pdf' }, fileName: 'MyDoc.
 await sock.sendMessage(jid, { sticker: { url: './sticker.webp' } });
 await sock.sendMessage(jid, { image: fs.readFileSync('./img.jpg'), viewOnce: true });
 ```
+</details>
+
+### Sticker Reactions
+
+React to a message with a sticker instead of an emoji. Use `reactSticker` - `stickerReact` works too, it is just an alias for the same thing.
+
+<details>
+<summary>Send, remove and listen for sticker reactions</summary>
+
+```javascript
+// Static sticker from a file path or URL
+const reaction = await sock.sendMessage(jid, {
+ reactSticker: { key: m.key, sticker: { url: './sticker.webp' } }
+});
+
+// Animated sticker - set isAnimated so WhatsApp plays it
+await sock.sendMessage(jid, {
+ reactSticker: { key: m.key, sticker: { url: './animated.webp' }, isAnimated: true }
+});
+
+// Sticker from a Buffer (the stickerReact alias does the same thing)
+await sock.sendMessage(jid, {
+ stickerReact: { key: m.key, sticker: fs.readFileSync('./sticker.webp') }
+});
+
+// Remove your sticker reaction - delete the reaction message itself,
+// using the key that came back when you sent it
+await sock.sendMessage(jid, { delete: reaction.key });
+```
+
+The target `key` and the `sticker` are both required - the send throws if either is missing. The sticker takes the same inputs as a normal sticker message: a `Buffer`, `{ url }` or `{ stream }`. Optional fields: `isAnimated`, `isAiSticker`, `isAvatar`, `isLottie`, `premium`, `accessibilityLabel`, `width` and `height`. Sticker reactions only go through `sendMessage` - building one with `generateWAMessageContent` throws.
+
+Incoming sticker reactions emit their own event, separate from emoji reactions:
+
+```javascript
+sock.ev.on('messages.sticker-reaction', (reactions) => {
+ for (const { key, stickerReaction } of reactions) {
+  // key - the message that was reacted to
+  // stickerReaction.key - the reaction message's own key
+  // stickerReaction.stickerMessage - the sticker itself (check isAnimated on it)
+  console.log('sticker reaction on', key.id, stickerReaction.stickerMessage);
+ }
+});
+```
+
+Two helpers tell a sticker reaction apart from a plain sticker message, handy inside a `messages.upsert` handler:
+
+```javascript
+import { getStickerReaction, isStickerReactionMessage } from 'toxic-baileys';
+
+if (isStickerReactionMessage(m.message)) {
+ const { key, stickerMessage } = getStickerReaction(m.message);
+ console.log('reacted to', key.id, 'animated:', !!stickerMessage.isAnimated);
+}
+```
+
+`getStickerReaction` returns `{ key, stickerMessage }`, or `undefined` when the message is not a sticker reaction - a plain sticker returns `undefined` too.
+
+Things to know:
+
+- Sticker reactions are still rolling out on WhatsApp, so they may not show up for everyone yet, especially on older app versions.
+- WhatsApp caps a message at 20 sticker reactions. That limit is on WhatsApp's side - this library does not enforce it, extra ones just may not land.
+- Always check how it looks on a real phone. A client without support may show the sticker on its own instead of attached to the message, or not show it at all.
 </details>
 
 ### Interactive Messages
