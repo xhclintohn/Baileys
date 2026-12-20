@@ -1292,7 +1292,7 @@ export const SINGLE_BYTE_TOKENS = [
 	'screen_height'
 ]
 
-export const TOKEN_MAP: { [token: string]: { dict?: number; index: number } } = {}
+export const TOKEN_MAP: { [token: string]: { dict?: number; index: number } } = Object.create(null)
 
 for (const [i, SINGLE_BYTE_TOKEN] of SINGLE_BYTE_TOKENS.entries()) {
 	TOKEN_MAP[SINGLE_BYTE_TOKEN] = { index: i }

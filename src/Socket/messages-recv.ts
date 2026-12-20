@@ -77,15 +77,18 @@ import {
         getBinaryNodeChildUInt,
         isJidGroup,
         isJidNewsletter,
+        isHostedLidUser,
+        isHostedPnUser,
         isJidStatusBroadcast,
         isLidUser,
         isPnUser,
+        type FullJid,
         jidDecode,
         jidNormalizedUser,
-        type JidWithDevice,
         S_WHATSAPP_NET
 } from '../WABinary'
 import { decodeChannelStatus } from './channelStatus'
+import { deviceCacheKey, matchesDeviceRoster } from './device-cache'
 import { extractGroupMetadata } from './groups'
 import { makeMessagesSocket, messageAckKey, type PendingNewsletterAck } from './messages-send'
 
@@ -625,6 +628,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 const { key: msgKey } = fullMessage
                 const msgId = msgKey.id!
 
+                let retryCount: number
                 if (messageRetryManager) {
                         const key = `${msgId}:${msgKey?.participant}`
 
@@ -638,12 +642,12 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 return
                         }
 
-                        const retryCount = messageRetryManager.incrementRetryCount(msgId)
+                        retryCount = messageRetryManager.incrementRetryCount(msgId)
 
                         await msgRetryCache.set(key, retryCount)
                 } else {
                         const key = `${msgId}:${msgKey?.participant}`
-                        let retryCount = await getRetryCount(key, 0)
+                        retryCount = await getRetryCount(key, 0)
                         if (retryCount >= maxMsgRetryCount) {
                                 logger.debug({ retryCount, msgId }, 'reached retry limit, clearing')
                                 return
@@ -652,9 +656,6 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         retryCount += 1
                         await msgRetryCache.set(key, retryCount)
                 }
-
-                const key = `${msgId}:${msgKey?.participant}`
-                const retryCount = (await msgRetryCache.get<number>(key)) || 1
 
                 const { account, signedPreKey, signedIdentityKey: identityKey } = authState.creds
                 const fromJid = node.attrs.from!
@@ -913,6 +914,18 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 msg.messageStubType = WAMessageStubType.GROUP_CHANGE_RESTRICT
                                 msg.messageStubParameters = [child.tag === 'locked' ? 'on' : 'off']
                                 break
+                        case 'suspended':
+                        case 'unsuspended':
+                                ev.emit('groups.update', [
+                                        {
+                                                id: jidNormalizedUser(fullNode.attrs.from),
+                                                suspended: child.tag === 'suspended',
+                                                author: actingParticipantLid,
+                                                authorPn: actingParticipantPn,
+                                                authorUsername: actingParticipantUsername
+                                        }
+                                ])
+                                break
                         case 'invite':
                                 msg.messageStubType = WAMessageStubType.GROUP_CHANGE_INVITE_LINK
                                 msg.messageStubParameters = [child.attrs.code!]
@@ -975,7 +988,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         return
                 }
 
-                type DecodedDevice = { jid: string; user: string; server: string; device?: number }
+                type DecodedDevice = FullJid & { jid: string }
                 const decoded: DecodedDevice[] = []
                 for (const d of devices) {
                         const jid = d.attrs.jid
@@ -994,9 +1007,10 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 await devicesMutex.mutex(async () => {
                         const byUser = new Map<string, DecodedDevice[]>()
                         for (const d of decoded) {
-                                const list = byUser.get(d.user) || []
+                                const key = deviceCacheKey(d)
+                                const list = byUser.get(key) || []
                                 list.push(d)
-                                byUser.set(d.user, list)
+                                byUser.set(key, list)
                         }
 
                         for (const [user, entries] of byUser) {
@@ -1010,20 +1024,20 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         await signalRepository.deleteSession(entries.map(e => e.jid))
                                 }
 
-                                const existingCache: JidWithDevice[] = (await userDevicesCache?.get<JidWithDevice[]>(user)) || []
-                                if (!existingCache.length) {
+                                const existingCache: FullJid[] = (await userDevicesCache?.get<FullJid[]>(user)) || []
+                                if (!existingCache.length || !matchesDeviceRoster(user, existingCache)) {
                                         logger.debug({ user, tag }, 'device list not cached, deferring to USync refresh')
                                         continue
                                 }
 
                                 const affected = new Set(entries.map(e => e.device))
-                                let updatedDevices: JidWithDevice[]
+                                let updatedDevices: FullJid[]
                                 switch (tag) {
                                         case 'add':
                                                 logger.info({ deviceHash, count: entries.length }, 'devices added')
                                                 updatedDevices = [
                                                         ...existingCache.filter(d => !affected.has(d.device)),
-                                                        ...entries.map(e => ({ user: e.user, device: e.device }))
+                                                        ...entries.map(e => ({ user: e.user, server: e.server, device: e.device }))
                                                 ]
                                                 break
                                         case 'remove':
@@ -1573,6 +1587,19 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 }
         }
 
+        const answerDecrypted = async (node: BinaryNode, sendDeliveryReceipt: () => Promise<void>) => {
+                try {
+                        await sendDeliveryReceipt()
+                } catch (error) {
+                        logger.error({ error, msgId: node.attrs.id }, 'failed to send delivery receipt')
+                        if (ws.isOpen) {
+                                await sendMessageAck(node).catch(ackErr =>
+                                        logger.error({ ackErr }, 'failed to ack message without receipt')
+                                )
+                        }
+                }
+        }
+
         const handleMessage = async (node: BinaryNode) => {
                 const encNode = getBinaryNodeChild(node, 'enc')
                 if (encNode?.attrs.type === 'msmsg') {
@@ -1628,6 +1655,12 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         if (msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT) {
                                                 const unavailableNode = getBinaryNodeChild(node, 'unavailable')
                                                 const unavailableType = unavailableNode?.attrs?.type
+                                                if (unavailableType === 'sender_drop') {
+                                                        msg.messageStubParameters = [NO_MESSAGE_FOUND_ERROR_TEXT, unavailableType]
+                                                        acked = true
+                                                        return sendMessageAck(node)
+                                                }
+
                                                 if (
                                                         unavailableType === 'bot_unavailable_fanout' ||
                                                         unavailableType === 'hosted_unavailable_fanout' ||
@@ -1762,7 +1795,13 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                                         type = 'peer_msg'
                                                 } else if (msg.key.fromMe) {
                                                         type = 'sender'
-                                                        if (isLidUser(msg.key.remoteJid!) || isLidUser(msg.key.remoteJidAlt)) {
+                                                        const remoteJid = msg.key.remoteJid ?? undefined
+                                                        if (
+                                                                isPnUser(remoteJid) ||
+                                                                isLidUser(remoteJid) ||
+                                                                isHostedPnUser(remoteJid) ||
+                                                                isHostedLidUser(remoteJid)
+                                                        ) {
                                                                 participant = author
                                                         }
                                                 } else if (!sendActiveReceipts) {
@@ -1770,12 +1809,19 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                                 }
 
                                                 acked = true
-                                                await sendReceipt(msg.key.remoteJid!, participant!, [msg.key.id!], type)
+                                                await answerDecrypted(node, () =>
+                                                        sendReceipt(msg.key.remoteJid!, participant!, [msg.key.id!], type)
+                                                )
 
                                                 const isAnyHistoryMsg = getHistoryMsg(msg.message!)
                                                 if (isAnyHistoryMsg) {
                                                         const jid = jidNormalizedUser(msg.key.remoteJid!)
-                                                        await sendReceipt(jid, undefined, [msg.key.id!], 'hist_sync')
+                                                        await sendReceipt(jid, undefined, [msg.key.id!], 'hist_sync').catch(error =>
+                                                                logger.error(
+                                                                        { error, msgId: msg.key.id },
+                                                                        'failed to send history sync receipt'
+                                                                )
+                                                        )
                                                 }
                                         } else {
                                                 acked = true
@@ -1790,7 +1836,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         })
                 } catch (error) {
                         logger.error({ error, node: binaryNodeToString(node) }, 'error in handling message')
-                        if (!acked) {
+                        if (!acked && ws.isOpen) {
                                 await sendMessageAck(node, NACK_REASONS.UnhandledError).catch(ackErr =>
                                         logger.error({ ackErr }, 'failed to ack message after error')
                                 )

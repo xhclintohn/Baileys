@@ -109,14 +109,15 @@ export const makeSocket = (config: SocketConfig) => {
                 )
         }
 
-        const url = typeof waWebSocketUrl === 'string' ? new URL(waWebSocketUrl) : waWebSocketUrl
+        const url = new URL(waWebSocketUrl)
 
         if (config.mobile || url.protocol === 'tcp:') {
                 throw new Boom('Mobile API is not supported anymore', { statusCode: DisconnectReason.loggedOut })
         }
 
-        if (url.protocol === 'wss' && authState?.creds?.routingInfo) {
-                url.searchParams.append('ED', authState.creds.routingInfo.toString('base64url'))
+        const route = authState?.creds?.routingInfo
+        if (url.href === 'wss://web.whatsapp.com/ws/chat' && Buffer.isBuffer(route) && route.length) {
+                url.searchParams.set('ED', route.toString('base64url'))
         }
 
         const ephemeralKeyPair = Curve.generateKeyPair()
@@ -428,8 +429,9 @@ export const makeSocket = (config: SocketConfig) => {
 
                 const keyEnc = noise.processHandshake(handshake, creds.noiseKey)
 
+                const pendingPairing = creds.pairingCode && !creds.account && !creds.signalIdentities?.length
                 let node: proto.IClientPayload
-                if (!creds.me) {
+                if (!creds.me || pendingPairing) {
                         node = generateRegistrationNode(creds, config)
                         logger.info({ node }, 'not logged in, attempting registration...')
                 } else {
@@ -829,7 +831,7 @@ export const makeSocket = (config: SocketConfig) => {
                                                         {
                                                                 tag: 'link_code_pairing_nonce',
                                                                 attrs: {},
-                                                                content: '0'
+                                                                content: Buffer.alloc(1)
                                                         }
                                                 ]
                                         }

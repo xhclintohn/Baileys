@@ -146,9 +146,23 @@ export type PollMessageOptions = {
         toAnnouncementGroup?: boolean
 }
 
+export type StickerReactionOptions = {
+        key: WAMessageKey
+        sticker: WAMediaUpload
+        isAnimated?: boolean
+        isAiSticker?: boolean
+        isAvatar?: boolean
+        isLottie?: boolean
+        premium?: number
+        accessibilityLabel?: string
+        width?: number
+        height?: number
+}
+
 export type PollAddOptionOptions = {
         pollCreationMessageKey: WAMessageKey
         option: string
+        messageSecret?: Uint8Array
 }
 
 export type EventMessageOptions = {
@@ -386,6 +400,13 @@ export type AnyRegularMessageContent = (
                         pollAddOption: PollAddOptionOptions
           }
         | {
+                        addPollOption: {
+                                key: WAMessageKey
+                                optionName: string
+                                messageSecret?: Uint8Array
+                        }
+          }
+        | {
                         pollUpdateMessage: proto.Message.IPollUpdateMessage
           }
         | {
@@ -405,6 +426,8 @@ export type AnyRegularMessageContent = (
                         location: WALocationMessage
           }
         | { react: proto.Message.IReactionMessage }
+        | { reactSticker: StickerReactionOptions }
+        | { stickerReact: StickerReactionOptions }
         | {
                         buttonReply: ButtonReplyInfo
                         type: 'template' | 'plain'

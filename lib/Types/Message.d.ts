@@ -102,9 +102,22 @@ export type PollMessageOptions = {
     messageSecret?: Uint8Array;
     toAnnouncementGroup?: boolean;
 };
+export type StickerReactionOptions = {
+    key: WAMessageKey;
+    sticker: WAMediaUpload;
+    isAnimated?: boolean;
+    isAiSticker?: boolean;
+    isAvatar?: boolean;
+    isLottie?: boolean;
+    premium?: number;
+    accessibilityLabel?: string;
+    width?: number;
+    height?: number;
+};
 export type PollAddOptionOptions = {
     pollCreationMessageKey: WAMessageKey;
     option: string;
+    messageSecret?: Uint8Array;
 };
 export type EventMessageOptions = {
     name: string;
@@ -323,6 +336,12 @@ export type AnyRegularMessageContent = (({
 } & Mentionable & Contextable & Editable) | {
     pollAddOption: PollAddOptionOptions;
 } | {
+    addPollOption: {
+        key: WAMessageKey;
+        optionName: string;
+        messageSecret?: Uint8Array;
+    };
+} | {
     pollUpdateMessage: proto.Message.IPollUpdateMessage;
 } | {
     pollAddOptionMessage: proto.Message.IPollAddOptionMessage;
@@ -337,6 +356,10 @@ export type AnyRegularMessageContent = (({
     location: WALocationMessage;
 } | {
     react: proto.Message.IReactionMessage;
+} | {
+    reactSticker: StickerReactionOptions;
+} | {
+    stickerReact: StickerReactionOptions;
 } | {
     buttonReply: ButtonReplyInfo;
     type: 'template' | 'plain';

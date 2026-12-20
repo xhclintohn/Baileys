@@ -104,6 +104,10 @@ export async function getMediaKeys(
 		buffer = Buffer.from(buffer.replace('data:;base64,', ''), 'base64')
 	}
 
+	if (buffer.length === 0) {
+		throw new Boom('Cannot derive from empty media key')
+	}
+
 	const expandedMediaKey = hkdf(buffer, 112, { info: hkdfInfoKey(mediaType) })
 	return {
 		iv: expandedMediaKey.slice(0, 16),
@@ -648,7 +652,7 @@ export const encryptedStream = async (
 			if (
 				type === 'remote' &&
 				(opts as any)?.maxContentLength &&
-				fileLength + data.length > (opts as any).maxContentLength
+				fileLength > (opts as any).maxContentLength
 			) {
 				throw new Boom(`content length exceeded when encrypting "${type}"`, {
 					data: { media, type }

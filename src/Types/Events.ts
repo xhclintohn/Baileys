@@ -51,6 +51,10 @@ export type BaileysEventMap = {
 	'messages.media-update': { key: WAMessageKey; media?: { ciphertext: Uint8Array; iv: Uint8Array }; error?: Boom }[]
 	'messages.upsert': { messages: WAMessage[]; type: MessageUpsertType; requestId?: string }
 	'messages.reaction': { key: WAMessageKey; reaction: proto.IReaction }[]
+	'messages.sticker-reaction': {
+		key: WAMessageKey
+		stickerReaction: { key: WAMessageKey; stickerMessage: proto.Message.IStickerMessage }
+	}[]
 
 	'message-receipt.update': MessageUserReceiptUpdate[]
 

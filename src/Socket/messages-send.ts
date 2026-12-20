@@ -29,6 +29,7 @@ import {
         assertMeId,
         assertMediaContent,
         bindWaitForEvent,
+        buildPollAddOptionMessage,
         decryptMediaRetryData,
         encodeNewsletterMessage,
         encodeSignedDeviceIdentity,
@@ -56,6 +57,7 @@ import {
         prepareWAMessageMedia,
         promiseTimeout,
         sha256,
+        stickerReactionContent,
         unixTimestampSeconds
 } from '../Utils'
 import { getUrlInfo } from '../Utils/link-preview'
@@ -107,6 +109,7 @@ import {
         S_WHATSAPP_NET
 } from '../WABinary'
 import { USyncQuery, USyncUser } from '../WAUSync'
+import { deviceCacheKey, matchesDeviceRoster } from './device-cache'
 import { type ChannelStatusOptions, sendChannelStatus } from './channelStatus.js'
 import {
 	cancelPaymentRequest,
@@ -140,6 +143,7 @@ export async function mapInBatches<T, R>(
 
 const NEWSLETTER_MEDIA_TYPES = new Set([
 	'audio',
+	'collection',
 	'document',
 	'gif',
 	'image',
@@ -256,7 +260,7 @@ export const makeMessagesSocket = (
 
         const userDevicesCache =
                 config.userDevicesCache ||
-                new NodeCache<JidWithDevice[]>({
+                new NodeCache<FullJid[]>({
                         stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES,
                         useClones: false
                 })
@@ -325,8 +329,8 @@ export const makeMessagesSocket = (
                         node.attrs.t = unixTimestampSeconds().toString()
                 }
 
-                if (type === 'sender' && (isPnUser(jid) || isLidUser(jid))) {
-                        node.attrs.recipient = jid
+                if (type === 'sender' && (isPnUser(jid) || isLidUser(jid) || isHostedPnUser(jid) || isHostedLidUser(jid))) {
+                        node.attrs.recipient = jidNormalizedUser(jid)
                         node.attrs.to = participant!
                 } else {
                         node.attrs.to = jid
@@ -387,7 +391,7 @@ export const makeMessagesSocket = (
 
                 const toFetch: string[] = []
 
-                const jidsWithUser = jids
+                const requests = jids
                         .map(jid => {
                                 const decoded = jidDecode(jid)
                                 const user = decoded?.user
@@ -408,30 +412,30 @@ export const makeMessagesSocket = (
                                 }
 
                                 jid = jidNormalizedUser(jid)
-                                return { jid, user }
+                                return decoded ? { jid, key: deviceCacheKey(decoded) } : null
                         })
                         .filter(jid => jid !== null)
 
                 let mgetDevices: undefined | Record<string, FullJid[] | undefined>
 
                 if (useCache && userDevicesCache.mget) {
-                        const usersToFetch = jidsWithUser.map(j => j?.user).filter(Boolean) as string[]
+                        const usersToFetch = requests.map(j => j.key)
                         mgetDevices = await userDevicesCache.mget(usersToFetch)
                 }
 
-                for (const { jid, user } of jidsWithUser) {
+                for (const { jid, key } of requests) {
                         if (useCache) {
                                 const devices =
-                                        mgetDevices?.[user!] ||
-                                        (userDevicesCache.mget ? undefined : ((await userDevicesCache.get(user!)) as FullJid[]))
-                                if (devices) {
+                                        mgetDevices?.[key] ||
+                                        (userDevicesCache.mget ? undefined : await userDevicesCache.get(key))
+                                if (devices && matchesDeviceRoster(key, devices)) {
                                         const devicesWithJid = devices.map(d => ({
                                                 ...d,
                                                 jid: jidEncode(d.user, d.server, d.device)
                                         }))
                                         deviceResults.push(...devicesWithJid)
 
-                                        logger.trace({ user }, 'using cache for devices')
+                                        logger.trace({ key }, 'using cache for devices')
                                 } else {
                                         toFetch.push(jid)
                                 }
@@ -442,14 +446,6 @@ export const makeMessagesSocket = (
 
                 if (!toFetch.length) {
                         return deviceResults
-                }
-
-                const requestedLidUsers = new Set<string>()
-                for (const jid of toFetch) {
-                        if (isLidUser(jid) || isHostedLidUser(jid)) {
-                                const user = jidDecode(jid)?.user
-                                if (user) requestedLidUsers.add(user)
-                        }
                 }
 
                 const query = new USyncQuery().withContext('message').withDeviceProtocol().withLIDProtocol()
@@ -482,36 +478,12 @@ export const makeMessagesSocket = (
                                 authState.creds.me!.lid!,
                                 ignoreZeroDevices
                         )
-                        const deviceMap: { [_: string]: FullJid[] } = {}
+                        const deviceMap: Record<string, FullJid[]> = {}
 
                         for (const item of extracted) {
-                                deviceMap[item.user] = deviceMap[item.user] || []
-                                deviceMap[item.user]?.push(item)
-                        }
-
-                        for (const [user, userDevices] of Object.entries(deviceMap)) {
-                                const isLidUser = requestedLidUsers.has(user)
-
-                                for (const item of userDevices) {
-                                        const finalJid = isLidUser
-                                                ? jidEncode(user, item.server, item.device)
-                                                : jidEncode(item.user, item.server, item.device)
-
-                                        deviceResults.push({
-                                                ...item,
-                                                jid: finalJid
-                                        })
-
-                                        logger.debug(
-                                                {
-                                                        user: item.user,
-                                                        device: item.device,
-                                                        finalJid,
-                                                        usedLid: isLidUser
-                                                },
-                                                'Processed device with LID priority'
-                                        )
-                                }
+                                const key = deviceCacheKey(item)
+                                ;(deviceMap[key] ??= []).push(item)
+                                deviceResults.push({ ...item, jid: jidEncode(item.user, item.server, item.device) })
                         }
 
                         await devicesMutex.mutex(async () => {
@@ -525,9 +497,10 @@ export const makeMessagesSocket = (
                         })
 
                         const userDeviceUpdates: { [userId: string]: string[] } = {}
-                        for (const [userId, devices] of Object.entries(deviceMap)) {
-                                if (devices && devices.length > 0) {
-                                        userDeviceUpdates[userId] = devices.map(d => d.device?.toString() || '0')
+                        for (const [key, devices] of Object.entries(deviceMap)) {
+                                const first = devices[0]
+                                if (first && isPnUser(key)) {
+                                        userDeviceUpdates[first.user] = devices.map(d => String(d.device ?? 0))
                                 }
                         }
 
@@ -1147,7 +1120,19 @@ export const makeMessagesSocket = (
                                 }
 
                                 const additionalDevices = await getUSyncDevices(participantsList, !!useUserDevicesCache, false)
-                                devices.push(...additionalDevices)
+                                const senderDevice = jidDecode(meId)!.device ?? 0
+                                const meLidUser = meLid ? jidDecode(meLid)?.user : undefined
+                                const mePnUser = jidDecode(meId)?.user
+                                for (const device of additionalDevices) {
+                                        const decodedDevice = jidDecode(device.jid)
+                                        const lidDomain =
+                                                decodedDevice?.server === 'lid' || decodedDevice?.server === 'hosted.lid'
+                                        const ownUser = lidDomain ? meLidUser : mePnUser
+                                        const isOwn = !!ownUser && decodedDevice?.user === ownUser
+                                        if ((device.device ?? 0) !== senderDevice || !isOwn) {
+                                                devices.push(device)
+                                        }
+                                }
 
                                 if (isGroup) {
                                         additionalAttributes = {
@@ -1312,9 +1297,37 @@ export const makeMessagesSocket = (
                                         { nodes: meNodes, shouldIncludeDeviceIdentity: s1 },
                                         { nodes: otherNodes, shouldIncludeDeviceIdentity: s2 }
                                 ] = await Promise.all([
-                                        createParticipantNodes(meRecipients, meMsg || message, extraAttrs),
+                                        createParticipantNodes(
+                                                meRecipients,
+                                                additionalAttributes?.['category'] === 'peer' ? message : meMsg || message,
+                                                extraAttrs
+                                        ),
                                         createParticipantNodes(otherRecipients, message, extraAttrs, meMsg)
                                 ])
+
+                                if (
+                                        isLid &&
+                                        user !== mePnUser &&
+                                        user !== meLidUser &&
+                                        !isRetryResend &&
+                                        !isSecret &&
+                                        !protectedSend &&
+                                        !meOnly &&
+                                        additionalAttributes?.['category'] !== 'peer'
+                                ) {
+                                        const targetEncrypted = otherNodes.some(
+                                                node =>
+                                                        jidDecode(node.attrs?.jid || '')?.user === user &&
+                                                        Array.isArray(node.content) &&
+                                                        node.content.some(
+                                                                child => child.tag === 'enc' && child.content instanceof Uint8Array && child.content.length > 0
+                                                        )
+                                        )
+                                        if (!targetEncrypted) {
+                                                throw new Boom('LID recipient has no encrypted destination device', { statusCode: 422 })
+                                        }
+                                }
+
                                 participants.push(...meNodes)
                                 participants.push(...otherNodes)
 
@@ -1775,7 +1788,8 @@ export const makeMessagesSocket = (
                         normalizedMessage.pollCreationMessageV5 ||
                         normalizedMessage.pollResultSnapshotMessage ||
                         normalizedMessage.pollResultSnapshotMessageV3 ||
-                        normalizedMessage.pollUpdateMessage
+                        normalizedMessage.pollUpdateMessage ||
+                        Number(normalizedMessage.secretEncryptedMessage?.secretEncType) === 5
                 ) {
                         return 'poll'
                 }
@@ -1792,7 +1806,9 @@ export const makeMessagesSocket = (
         }
 
         const getMediaType = (message: proto.IMessage) => {
-                if (message.imageMessage) {
+                if (message.albumMessage) {
+                        return 'collection'
+                } else if (message.imageMessage) {
                         return 'image'
                 } else if (message.videoMessage) {
                         return message.videoMessage.gifPlayback ? 'gif' : 'video'
@@ -2456,6 +2472,58 @@ export const makeMessagesSocket = (
 		return fullMsg
 	}
 
+	const buildPollAddOptionContent = async (
+		jid: string,
+		key: WAMessageKey,
+		optionName: string,
+		messageSecret?: Uint8Array
+	) => {
+		if (!isJidGroup(jid)) {
+			throw new Boom('Poll add-option is only supported in groups', { statusCode: 400 })
+		}
+
+		if (!key?.id || !optionName || optionName.length > 255) {
+			throw new Boom('Poll add-option requires the poll message key and an option name up to 255 characters', {
+				statusCode: 400
+			})
+		}
+
+		if (messageSecret && messageSecret.length !== 32) {
+			throw new Boom('poll add-option messageSecret must be 32 bytes', { statusCode: 400 })
+		}
+
+		let secret = messageSecret
+		if (!secret) {
+			const stored = await config.getMessage(key).catch(() => undefined)
+			const storedSecret = stored?.messageContextInfo?.messageSecret
+			secret = storedSecret?.length === 32 ? storedSecret : undefined
+		}
+
+		if (!secret) {
+			throw new Boom('Poll message secret not found; pass messageSecret', { statusCode: 400 })
+		}
+
+		const me = authState.creds.me
+		const addonSender = me?.lid || me?.id
+		if (!addonSender) {
+			throw new Boom('Not authenticated', { statusCode: 401 })
+		}
+
+		const forms = key.fromMe
+			? [addonSender]
+			: [key.participant, key.participantAlt, key.remoteJid, key.remoteJidAlt].filter(Boolean)
+		let originalSender = forms.find(form => isLidUser(form!)) ?? forms[0]
+		if (!originalSender || originalSender.endsWith('@g.us')) {
+			throw new Boom('Poll add-option requires the poll creator in the message key', { statusCode: 400 })
+		}
+
+		if (isPnUser(originalSender)) {
+			originalSender = (await getLIDForPN(originalSender).catch(() => null)) ?? originalSender
+		}
+
+		return buildPollAddOptionMessage(key, optionName, secret, originalSender, addonSender)
+	}
+
         return {
                 ...sock,
                 issuePrivacyTokens,
@@ -2647,6 +2715,18 @@ export const makeMessagesSocket = (
                                 await groupToggleEphemeral(jid, value)
                         } else {
                                 const { quoted } = options as any
+                                const stickerReaction =
+                                        'reactSticker' in content && content.reactSticker
+                                                ? content.reactSticker
+                                                : 'stickerReact' in content && content.stickerReact
+                                                  ? content.stickerReact
+                                                  : undefined
+                                if (stickerReaction) {
+                                        delete (content as any).reactSticker
+                                        delete (content as any).stickerReact
+                                        Object.assign(content, stickerReactionContent(stickerReaction))
+                                }
+
                                 const toxicType = toxicHandler.detectType(content as any)
                                 if (toxicType) {
                                         switch (toxicType) {
@@ -2710,7 +2790,9 @@ export const makeMessagesSocket = (
                                         const isVideo = 'video' in content
 
                                         const expectedContent =
-                                                type === 'HD'
+                                                type === 'STICKER_ANNOTATION'
+                                                        ? !('sticker' in content) && 'sticker'
+                                                        : type === 'HD'
                                                         ? !isImage && !isVideo && 'image or video'
                                                         : type.endsWith('_VIDEO_DUAL_UPLOAD')
                                                                 ? !isVideo && 'video'
@@ -2789,10 +2871,24 @@ export const makeMessagesSocket = (
                                         }
                                 }
 
-                                const fullMsg = await generateWAMessage(jid, content, {
+                                const pollAddOption =
+                                        'addPollOption' in content && content.addPollOption
+                                                ? {
+                                                          key: content.addPollOption.key,
+                                                          optionName: content.addPollOption.optionName,
+                                                          messageSecret: content.addPollOption.messageSecret
+                                                  }
+                                                : 'pollAddOption' in content && content.pollAddOption
+                                                  ? {
+                                                            key: content.pollAddOption.pollCreationMessageKey,
+                                                            optionName: content.pollAddOption.option,
+                                                            messageSecret: content.pollAddOption.messageSecret
+                                                    }
+                                                  : undefined
+                                const generationOptions = {
                                         logger,
                                         userJid,
-                                        getUrlInfo: text =>
+                                        getUrlInfo: (text: string) =>
                                                 getUrlInfo(text, {
                                                         thumbnailWidth: linkPreviewImageThumbnailWidth,
                                                         fetchOpts: {
@@ -2809,7 +2905,19 @@ export const makeMessagesSocket = (
                                         options: config.options,
                                         messageId: generateMessageIDV2(sock.user?.id),
                                         ...options
-                                })
+                                }
+                                const fullMsg = pollAddOption
+                                        ? generateWAMessageFromContent(
+                                                  jid,
+                                                  await buildPollAddOptionContent(
+                                                          jid,
+                                                          pollAddOption.key,
+                                                          pollAddOption.optionName,
+                                                          pollAddOption.messageSecret
+                                                  ),
+                                                  generationOptions
+                                          )
+                                        : await generateWAMessage(jid, content, generationOptions)
                                 if (associationType !== undefined && parentKey) {
                                         associateMessage(fullMsg, associationType, parentKey, !!newsletterTargetId, jid)
                                 }
@@ -2817,6 +2925,7 @@ export const makeMessagesSocket = (
                                 const isEventMsg = 'event' in content && !!content.event
                                 const isPinMsg = 'pin' in content && !!content.pin
                                 const isPollMessage = 'poll' in content && !!content.poll
+                                const isPollAddOption = !!pollAddOption
                                 const additionalAttributes: BinaryNodeAttributes = {}
                                 const additionalNodes: BinaryNode[] = []
                                 if (newsletterTargetId) {
@@ -2849,6 +2958,14 @@ export const makeMessagesSocket = (
                                                 tag: 'meta',
                                                 attrs: {
                                                         polltype: 'creation'
+                                                }
+                                        } as BinaryNode)
+                                } else if (isPollAddOption) {
+                                        additionalNodes.push({
+                                                tag: 'meta',
+                                                attrs: {
+                                                        message_association_type: 'poll_add_option',
+                                                        polltype: 'add_option'
                                                 }
                                         } as BinaryNode)
                                 } else if (isEventMsg) {

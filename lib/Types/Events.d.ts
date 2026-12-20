@@ -66,6 +66,13 @@ export type BaileysEventMap = {
         key: WAMessageKey;
         reaction: proto.IReaction;
     }[];
+    'messages.sticker-reaction': {
+        key: WAMessageKey;
+        stickerReaction: {
+            key: WAMessageKey;
+            stickerMessage: proto.Message.IStickerMessage;
+        };
+    }[];
     'message-receipt.update': MessageUserReceiptUpdate[];
     'groups.upsert': GroupMetadata[];
     'groups.update': Partial<GroupMetadata>[];

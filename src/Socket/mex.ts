@@ -1,6 +1,7 @@
 import { Boom } from '@hapi/boom'
 import type { BinaryNode } from '../WABinary'
 import { getBinaryNodeChild, S_WHATSAPP_NET } from '../WABinary'
+import { decodeMexArgo, isBinaryArgoPayload } from './mex-argo'
 
 const wMexQuery = (
 	variables: Record<string, unknown>,
@@ -36,14 +37,10 @@ export const executeWMexQuery = async <T>(
 	const result = await wMexQuery(variables, queryId, query, generateMessageTag)
 	const child = getBinaryNodeChild(result, 'result')
 	if (child?.content) {
-		if (child.attrs?.format === 'argo') {
-			throw new Boom('WMex response is Argo-encoded and cannot be parsed as JSON', {
-				statusCode: 501,
-				data: { argoBuffer: child.content }
-			})
-		}
-
-		const data = JSON.parse(child.content.toString())
+		const data =
+			child.attrs?.format === 'argo' || isBinaryArgoPayload(child.content)
+				? decodeMexArgo(child.content as Uint8Array, queryId)
+				: JSON.parse(child.content.toString())
 
 		if (data.errors && data.errors.length > 0) {
 			const errorMessages = data.errors.map((err: Error) => err.message || 'Unknown error').join(', ')
@@ -54,6 +51,13 @@ export const executeWMexQuery = async <T>(
 
 		const response = dataPath ? data?.data?.[dataPath] : data?.data
 		if (typeof response !== 'undefined') {
+			if (data.errorSectionError) {
+				throw new Boom(`GraphQL reply carried an unparsed Argo error section: ${data.errorSectionError}`, {
+					statusCode: 400,
+					data: { response, errorSectionError: data.errorSectionError }
+				})
+			}
+
 			return response as T
 		}
 	}

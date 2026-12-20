@@ -19,12 +19,14 @@ import type {
 	WAMessageKey
 } from '../Types'
 import { WAMessageStubType } from '../Types'
-import { getContentType, normalizeMessageContent } from '../Utils/messages'
+import { getContentType, getStickerReaction, normalizeMessageContent } from '../Utils/messages'
 import {
 	areJidsSameUser,
 	isHostedLidUser,
 	isHostedPnUser,
 	isJidBroadcast,
+	isJidGroup,
+	isJidNewsletter,
 	isJidStatusBroadcast,
 	isLidUser,
 	jidDecode,
@@ -144,6 +146,11 @@ export const cleanMessage = (message: WAMessage, meId: string, meLid: string) =>
 		normaliseKey(content.reactionMessage.key!)
 	}
 
+	const stickerReaction = getStickerReaction(message.message)
+	if (stickerReaction) {
+		normaliseKey(stickerReaction.key)
+	}
+
 	if (content?.pollUpdateMessage) {
 		normaliseKey(content.pollUpdateMessage.pollCreationMessageKey!)
 	}
@@ -171,6 +178,7 @@ export const isRealMessage = (message: WAMessage) => {
 		hasSomeContent &&
 		!normalizedContent?.protocolMessage &&
 		!normalizedContent?.reactionMessage &&
+		!getStickerReaction(message.message) &&
 		!normalizedContent?.pollUpdateMessage
 	)
 }
@@ -261,6 +269,79 @@ export function encryptPollVote(
 	}
 }
 
+export function buildPollAddOptionMessage(
+	key: WAMessageKey,
+	optionName: string,
+	messageSecret: Uint8Array,
+	originalSender: string,
+	addonSender: string
+): proto.IMessage {
+	if (!key.id) {
+		throw new Boom('Poll add-option requires the poll message ID', { statusCode: 400 })
+	}
+
+	if (!optionName) {
+		throw new Boom('Poll add-option requires an option name', { statusCode: 400 })
+	}
+
+	const sign = Buffer.concat([
+		Buffer.from(key.id),
+		Buffer.from(jidNormalizedUser(originalSender)),
+		Buffer.from(jidNormalizedUser(addonSender)),
+		Buffer.from('Poll Add Option'),
+		new Uint8Array([1])
+	])
+	const key0 = hmacSign(messageSecret, new Uint8Array(32), 'sha256')
+	const encKey = hmacSign(sign, key0, 'sha256')
+	const aad = Buffer.from(`${key.id}\u0000${jidNormalizedUser(addonSender)}`)
+	const plaintext = proto.Message.encode({
+		pollAddOptionMessage: {
+			pollCreationMessageKey: key,
+			addOption: { optionName }
+		}
+	}).finish()
+	const encIv = randomBytes(12)
+	const encPayload = aesEncryptGCM(plaintext, encKey, encIv, aad)
+	return {
+		secretEncryptedMessage: {
+			targetMessageKey: key,
+			secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.POLL_ADD_OPTION,
+			encPayload,
+			encIv
+		},
+		messageContextInfo: {
+			messageSecret: randomBytes(32),
+			messageAssociation: {
+				associationType: 20 as proto.MessageAssociation.AssociationType,
+				parentMessageKey: key
+			}
+		}
+	}
+}
+
+export function decryptPollAddOptionMessage(
+	{ encPayload, encIv }: proto.Message.ISecretEncryptedMessage,
+	{
+		pollCreatorJid,
+		pollMsgId,
+		pollEncKey,
+		addonSenderJid
+	}: { pollCreatorJid: string; pollMsgId: string; pollEncKey: Uint8Array; addonSenderJid: string }
+) {
+	const sign = Buffer.concat([
+		Buffer.from(pollMsgId),
+		Buffer.from(jidNormalizedUser(pollCreatorJid)),
+		Buffer.from(jidNormalizedUser(addonSenderJid)),
+		Buffer.from('Poll Add Option'),
+		new Uint8Array([1])
+	])
+	const key0 = hmacSign(pollEncKey, new Uint8Array(32), 'sha256')
+	const decKey = hmacSign(sign, key0, 'sha256')
+	const aad = Buffer.from(`${pollMsgId}\u0000${jidNormalizedUser(addonSenderJid)}`)
+	const decrypted = aesDecryptGCM(encPayload!, decKey, encIv!, aad)
+	return proto.Message.decode(decrypted)
+}
+
 export function decryptEventResponse(
 	{ encPayload, encIv }: proto.Message.IPollEncValue,
 	{ eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext
@@ -315,6 +396,35 @@ const processMessage = async (
 	}
 
 	const content = normalizeMessageContent(message.message)
+
+	if (isRealMsg && chat.id && !isJidGroup(chat.id) && !isJidBroadcast(chat.id) && !isJidNewsletter(chat.id)) {
+		const contentType = getContentType(content)
+		const msgContent = contentType ? content?.[contentType] : undefined
+		const contextInfo =
+			typeof msgContent === 'object' && msgContent !== null && 'contextInfo' in msgContent
+				? msgContent.contextInfo
+				: undefined
+		if (contextInfo) {
+			const hasExpiration =
+				Object.prototype.hasOwnProperty.call(contextInfo, 'expiration') &&
+				contextInfo.expiration !== undefined &&
+				contextInfo.expiration !== null
+			const hasSettingTs =
+				Object.prototype.hasOwnProperty.call(contextInfo, 'ephemeralSettingTimestamp') &&
+				contextInfo.ephemeralSettingTimestamp !== undefined &&
+				contextInfo.ephemeralSettingTimestamp !== null
+			if ((hasExpiration && contextInfo.expiration! > 0) || hasSettingTs) {
+				chat.ephemeralExpiration = contextInfo.expiration || null
+				if (hasSettingTs) {
+					chat.ephemeralSettingTimestamp = toNumber(contextInfo.ephemeralSettingTimestamp)
+				}
+
+				if (Object.prototype.hasOwnProperty.call(contextInfo, 'disappearingMode') && contextInfo.disappearingMode) {
+					chat.disappearingMode = contextInfo.disappearingMode
+				}
+			}
+		}
+	}
 
 	if ((isRealMsg || content?.reactionMessage?.key?.fromMe) && accountSettings?.unarchiveChats) {
 		chat.archived = false
@@ -433,6 +543,16 @@ const processMessage = async (
 					ephemeralExpiration: protocolMsg.ephemeralExpiration || null
 				})
 				break
+			case proto.Message.ProtocolMessage.Type.EPHEMERAL_SYNC_RESPONSE:
+				if (chat.id && !isJidGroup(chat.id)) {
+					Object.assign(chat, {
+						ephemeralSettingTimestamp: toNumber(protocolMsg.ephemeralSettingTimestamp || message.messageTimestamp),
+						ephemeralExpiration: protocolMsg.ephemeralExpiration || null,
+						...(protocolMsg.disappearingMode ? { disappearingMode: protocolMsg.disappearingMode } : {})
+					})
+				}
+
+				break
 			case proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE:
 				const response = protocolMsg.peerDataOperationRequestResponseMessage!
 				if (response) {
@@ -525,6 +645,14 @@ const processMessage = async (
 					}
 				}
 		}
+	} else if (getStickerReaction(message.message)) {
+		const stickerReaction = getStickerReaction(message.message)!
+		ev.emit('messages.sticker-reaction', [
+			{
+				key: stickerReaction.key,
+				stickerReaction: { key: message.key, stickerMessage: stickerReaction.stickerMessage }
+			}
+		])
 	} else if (content?.reactionMessage) {
 		const reaction: proto.IReaction = {
 			...content.reactionMessage,

@@ -1,3 +1,25 @@
+# 1.9.7 (2026-12-20)
+
+### Features
+- **Sticker reactions** - react to a message with a sticker instead of an emoji: `sendMessage(jid, { reactSticker: { key, sticker: { url } } })` (alias `stickerReact`, Buffer and animated stickers supported). Incoming sticker reactions emit `messages.sticker-reaction`, with `getStickerReaction` / `isStickerReactionMessage` helpers. Remove yours with `{ delete: reaction.key }`.
+- **Poll add-option** - add an option to an existing poll with `{ addPollOption: { key, optionName } }`, encrypted with the poll secret like poll votes.
+- **Group suspension state** - group metadata carries `suspended`, and suspend/unsuspend notifications emit `groups.update`.
+- **Argo MEX newsletter decoding** - newsletter metadata replies in Argo format decode correctly, including subscriber counts on fresh Android pairs.
+
+### Fixes
+- **Peer sends reach the phone** - peer-category sends are no longer wrapped in `deviceSentMessage`, so placeholder resends and app-state keys actually arrive on the primary device.
+- **LID sends fail honestly** - a direct @lid send with no encrypted recipient device now fails with 422 instead of fake success. Secret, protected and me-only sends are exempt.
+- **Presence on connect** - presence is sent before the push name is known, so a fresh pairing no longer shows as not connected on the phone.
+- **Self-device distribution** - device lists are cached per account and your own devices are filtered out of group/status sender-key distribution.
+- **Registration ids are 14-bit** - generated registration ids now use the full 14-bit range instead of 0-255.
+- **Reporting tokens keep wrapped content** - wrapped/edited messages recurse into inner content (depth-bounded), and varint decoding is bounds-checked.
+- **Binary token map is prototype-safe** - encoding strings like `constructor` or `toString` no longer corrupts binary nodes.
+- **Media stream length** - `encryptedStream` no longer double-counts the current chunk, so remote media near the size limit is not wrongly rejected.
+- **Empty media keys rejected** - `getMediaKeys` fails clearly on an empty key instead of deriving garbage.
+- **Event buffer and LID mapping** - buffered events are no longer dropped on flush, and stale LID-to-phone mappings are refreshed.
+- **Pairing and newsletter fixes** - interrupted phone-code pairing recovers, encrypted media type detection unwraps nested messages, community metadata parses correctly, and retry resends encrypt once with the retry budget charged once.
+- **Stream errors are mapped like WhatsApp Web** - a `<stream:error>` with no code used to fall back to `badSession` (500), so a harmless drop looked like a dead session and an app could wipe good credentials over it. The mapping now follows WhatsApp Web: a `<conflict>` of type `replaced` is `connectionReplaced` (440), any other conflict is `loggedOut` (401), a stream error with code 516 is `loggedOut`, every other code passes through as before, and a stream error with no code is `connectionLost` (408) so the socket simply reconnects with its credentials intact.
+
 # 1.9.6 (2026-12-07)
 
 ### Security

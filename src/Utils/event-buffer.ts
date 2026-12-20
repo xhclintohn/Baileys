@@ -284,6 +284,13 @@ function append<E extends BufferableEvent>(
 						historyCache.add(historyContactId)
 					}
 				}
+
+				const historyContact = data.historySets.contacts[contact.id]
+				const priorUpdate = data.contactUpdates[contact.id]
+				if (historyContact && priorUpdate) {
+					delete data.contactUpdates[contact.id]
+					Object.assign(historyContact, trimUndefined(priorUpdate), { ...trimUndefined(historyContact) })
+				}
 			}
 
 			for (const message of eventData.messages as WAMessage[]) {
@@ -418,8 +425,9 @@ function append<E extends BufferableEvent>(
 				}
 
 				if (data.contactUpdates[contact.id]) {
-					upsert = Object.assign(data.contactUpdates[contact.id]!, trimUndefined(contact)) as Contact
+					const priorUpdate = data.contactUpdates[contact.id]!
 					delete data.contactUpdates[contact.id]
+					Object.assign(upsert, trimUndefined(priorUpdate), trimUndefined({ ...contact }))
 				}
 			}
 
@@ -543,10 +551,10 @@ function append<E extends BufferableEvent>(
 			const groupUpdates = eventData as BaileysEventMap['groups.update']
 			for (const update of groupUpdates) {
 				const id = update.id!
-				const groupUpdate = data.groupUpdates[id] || {}
-				if (!data.groupUpdates[id]) {
-					data.groupUpdates[id] = Object.assign(groupUpdate, update)
-				}
+				const existing = data.groupUpdates[id]
+				data.groupUpdates[id] = existing
+					? { ...existing, author: undefined, authorPn: undefined, authorUsername: undefined, ...update }
+					: { ...update }
 			}
 
 			break
