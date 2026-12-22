@@ -177,6 +177,7 @@ export type EventMessageOptions = {
         isCancelled?: boolean
         isScheduleCall?: boolean
         extraGuestsAllowed?: boolean
+        reminderOffsetSec?: number
         messageSecret?: Uint8Array<ArrayBufferLike>
 }
 
@@ -478,6 +479,12 @@ export type AnyMessageContent =
                         delete: WAMessageKey
           }
         | {
+                        keep: WAMessageKey
+          }
+        | {
+                        unkeep: WAMessageKey
+          }
+        | {
                         disappearingMessagesInChat: boolean | number
           }
         | {
@@ -527,7 +534,7 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
         ephemeralExpiration?: number | string
         mediaUploadTimeoutMs?: number
         statusJidList?: string[]
-        backgroundColor?: string
+        backgroundColor?: string | number
         font?: number
         broadcast?: boolean
 }
@@ -559,7 +566,7 @@ export type MediaGenerationOptions = {
 
         options?: RequestInit
 
-        backgroundColor?: string
+        backgroundColor?: string | number
 
         font?: number
 }
