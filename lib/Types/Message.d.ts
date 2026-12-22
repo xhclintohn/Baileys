@@ -13,6 +13,7 @@ export type WAMessage = proto.IWebMessageInfo & {
     messageStubParameters?: any;
     category?: string;
     retryCount?: number;
+    pollAddOption?: proto.Message.IPollAddOptionMessage;
 };
 export type WAMessageContent = proto.IMessage;
 export type WAContactMessage = proto.Message.IContactMessage;
@@ -101,6 +102,7 @@ export type PollMessageOptions = {
     optionImageHashes?: Uint8Array[];
     messageSecret?: Uint8Array;
     toAnnouncementGroup?: boolean;
+    allowAddOption?: boolean;
 };
 export type StickerReactionOptions = {
     key: WAMessageKey;

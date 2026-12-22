@@ -647,6 +647,7 @@ export const generateWAMessageContent = async (
 		const pollCreationMessage: proto.Message.IPollCreationMessage = {
 			name: message.poll.name,
 			selectableOptionsCount: message.poll.selectableCount,
+			allowAddOption: message.poll.allowAddOption || undefined,
 			pollContentType: contentType && proto.Message.PollContentType[contentType],
 			options: message.poll.values.map((optionName, index) => {
 				const imageHash = optionImageHashes?.[index]
@@ -660,14 +661,13 @@ export const generateWAMessageContent = async (
 		}
 
 		if (message.poll.toAnnouncementGroup) {
-			// poll v2 is for community announcement groups (single select and multiple)
 			m.pollCreationMessageV2 = pollCreationMessage
+		} else if (message.poll.allowAddOption) {
+			m.pollCreationMessageV6 = pollCreationMessage
 		} else {
 			if (message.poll.selectableCount === 1 || contentType === 'IMAGE') {
-				// WA Web uses v3 for single-select and image polls.
 				m.pollCreationMessageV3 = pollCreationMessage
 			} else {
-				// poll for multiple choice polls
 				m.pollCreationMessage = pollCreationMessage
 			}
 		}
@@ -1216,6 +1216,26 @@ export const updateMessageWithPollUpdate = (msg: Pick<WAMessage, 'pollUpdates'>,
 	msg.pollUpdates = reactions
 }
 
+export const updateMessageWithPollAddOption = (
+	msg: Pick<WAMessage, 'message'>,
+	update: proto.Message.IPollAddOptionMessage
+) => {
+	const optionName = update.addOption?.optionName
+	if (!optionName || !msg.message) {
+		return
+	}
+
+	const poll =
+		msg.message.pollCreationMessage ||
+		msg.message.pollCreationMessageV2 ||
+		msg.message.pollCreationMessageV3 ||
+		msg.message.pollCreationMessageV5 ||
+		msg.message.pollCreationMessageV6
+	if (poll && !poll.options?.some(option => option.optionName === optionName)) {
+		poll.options = [...(poll.options || []), { optionName }]
+	}
+}
+
 export const updateMessageWithEventResponse = (
 	msg: Pick<WAMessage, 'eventResponses'>,
 	update: proto.IEventResponse
@@ -1241,6 +1261,8 @@ export function getAggregateVotesInPollMessage(
 		message?.pollCreationMessage?.options ||
 		message?.pollCreationMessageV2?.options ||
 		message?.pollCreationMessageV3?.options ||
+		message?.pollCreationMessageV5?.options ||
+		message?.pollCreationMessageV6?.options ||
 		[]
 	const voteHashMap = opts.reduce(
 		(acc, opt) => {

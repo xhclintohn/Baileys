@@ -28,6 +28,7 @@ export declare const getDevice: (id: string) => "web" | "unknown" | "android" | 
 export declare const updateMessageWithReceipt: (msg: Pick<WAMessage, "userReceipt">, receipt: MessageUserReceipt) => void;
 export declare const updateMessageWithReaction: (msg: Pick<WAMessage, "reactions">, reaction: proto.IReaction) => void;
 export declare const updateMessageWithPollUpdate: (msg: Pick<WAMessage, "pollUpdates">, update: proto.IPollUpdate) => void;
+export declare const updateMessageWithPollAddOption: (msg: Pick<WAMessage, "message">, update: proto.Message.IPollAddOptionMessage) => void;
 export declare const updateMessageWithEventResponse: (msg: Pick<WAMessage, "eventResponses">, update: proto.IEventResponse) => void;
 type VoteAggregation = {
     name: string;

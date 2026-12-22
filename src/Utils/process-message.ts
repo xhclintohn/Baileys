@@ -294,7 +294,6 @@ export function buildPollAddOptionMessage(
 	])
 	const key0 = hmacSign(messageSecret, new Uint8Array(32), 'sha256')
 	const encKey = hmacSign(sign, key0, 'sha256')
-	const aad = Buffer.from(`${key.id}\u0000${jidNormalizedUser(addonSender)}`)
 	const plaintext = proto.Message.encode({
 		pollAddOptionMessage: {
 			pollCreationMessageKey: key,
@@ -302,7 +301,7 @@ export function buildPollAddOptionMessage(
 		}
 	}).finish()
 	const encIv = randomBytes(12)
-	const encPayload = aesEncryptGCM(plaintext, encKey, encIv, aad)
+	const encPayload = aesEncryptGCM(plaintext, encKey, encIv, new Uint8Array(0))
 	return {
 		secretEncryptedMessage: {
 			targetMessageKey: key,
@@ -338,8 +337,7 @@ export function decryptPollAddOptionMessage(
 	])
 	const key0 = hmacSign(pollEncKey, new Uint8Array(32), 'sha256')
 	const decKey = hmacSign(sign, key0, 'sha256')
-	const aad = Buffer.from(`${pollMsgId}\u0000${jidNormalizedUser(addonSenderJid)}`)
-	const decrypted = aesDecryptGCM(encPayload!, decKey, encIv!, aad)
+	const decrypted = aesDecryptGCM(encPayload!, decKey, encIv!, new Uint8Array(0))
 	return proto.Message.decode(decrypted)
 }
 
@@ -670,6 +668,48 @@ const processMessage = async (
 				key: content.reactionMessage?.key!
 			}
 		])
+	} else if (
+		content?.secretEncryptedMessage?.secretEncType ===
+		proto.Message.SecretEncryptedMessage.SecretEncType.POLL_ADD_OPTION
+	) {
+		const encAddOption = content.secretEncryptedMessage
+		const creationMsgKey = encAddOption.targetMessageKey!
+		const pollMsg = await getMessage(creationMsgKey)
+		if (pollMsg) {
+			try {
+				const meIdNormalised = jidNormalizedUser(meId)
+				const pollCreatorKey = creationMsgKey.participant || creationMsgKey.remoteJid!
+				const pollCreatorJid = getKeyAuthor(
+					{ remoteJid: jidNormalizedUser(pollCreatorKey), fromMe: !!creationMsgKey.fromMe },
+					meIdNormalised
+				)
+				const addonSenderJid = getKeyAuthor(message.key, meIdNormalised)
+				const pollEncKey = pollMsg?.messageContextInfo?.messageSecret
+				if (!pollEncKey) {
+					logger?.warn({ creationMsgKey }, 'poll add-option: missing messageSecret for decryption')
+				} else {
+					const decrypted = decryptPollAddOptionMessage(encAddOption, {
+						pollCreatorJid,
+						pollMsgId: creationMsgKey.id!,
+						pollEncKey,
+						addonSenderJid
+					})
+					const pollAddOption = decrypted.pollAddOptionMessage
+					if (pollAddOption?.addOption?.optionName) {
+						ev.emit('messages.update', [
+							{
+								key: creationMsgKey,
+								update: { pollAddOption }
+							}
+						])
+					}
+				}
+			} catch (err) {
+				logger?.warn({ err, creationMsgKey }, 'failed to decrypt poll add-option')
+			}
+		} else {
+			logger?.warn({ creationMsgKey }, 'poll creation message not found, cannot decrypt add-option')
+		}
 	} else if (content?.encEventResponseMessage) {
 		const encEventResponse = content.encEventResponseMessage
 		const creationMsgKey = encEventResponse.eventCreationMessageKey!
