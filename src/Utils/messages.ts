@@ -125,20 +125,21 @@ const applyStickerFlags = (message: proto.Message, uploadData: MediaUploadData) 
 	return message
 }
 
-const assertColor = async (color: any) => {
-	let assertedColor
+const assertColor = (color: string | number) => {
 	if (typeof color === 'number') {
-		assertedColor = color > 0 ? color : 0xffffffff + Number(color) + 1
-	} else {
-		let hex = color.trim().replace('#', '')
-		if (hex.length <= 6) {
-			hex = 'FF' + hex.padStart(6, '0')
-		}
-
-		assertedColor = parseInt(hex, 16)
-		return assertedColor
+		return color >>> 0
 	}
+
+	let hex = color.trim().replace('#', '')
+	if (hex.length <= 6) {
+		hex = 'FF' + hex.padStart(6, '0')
+	}
+
+	return parseInt(hex, 16)
 }
+
+const hasBackgroundColor = (options: { backgroundColor?: string | number }) =>
+	typeof options.backgroundColor === 'number' || !!options.backgroundColor
 
 export const prepareWAMessageMedia = async (
 	message: AnyMediaMessageContent,
@@ -186,6 +187,10 @@ export const prepareWAMessageMedia = async (
 		uploadData.isAnimated = isAnimatedWebp(uploadData.media)
 	}
 
+	if (mediaType === 'audio' && uploadData.ptt === true && hasBackgroundColor(options)) {
+		uploadData.backgroundArgb = assertColor(options.backgroundColor!)
+	}
+
 	if (cacheableKey) {
 		const mediaBuff = await options.mediaCache!.get<Buffer>(cacheableKey)
 		if (mediaBuff) {
@@ -193,6 +198,10 @@ export const prepareWAMessageMedia = async (
 
 			const obj = proto.Message.decode(mediaBuff)
 			const key = `${mediaType}Message`
+
+			if (obj.audioMessage) {
+				delete obj.audioMessage.backgroundArgb
+			}
 
 			// exclude undefined overrides so a repeat send with an explicit
 			// `seconds: undefined` cannot clobber the stored duration/dimensions
@@ -280,7 +289,6 @@ export const prepareWAMessageMedia = async (
 		(mediaType === 'image' || mediaType === 'video') && typeof uploadData['jpegThumbnail'] === 'undefined'
 	const requiresWaveformProcessing =
 		mediaType === 'audio' && uploadData.ptt === true && typeof uploadData.waveform === 'undefined'
-	const requiresAudioBackground = options.backgroundColor && mediaType === 'audio' && uploadData.ptt === true
 	// without these the recipient sees no duration & a guessed bubble shape until the video downloads
 	const requiresVideoMetadata =
 		mediaType === 'video' &&
@@ -352,10 +360,6 @@ export const prepareWAMessageMedia = async (
 					logger?.debug('processed waveform')
 				}
 
-				if (requiresAudioBackground) {
-					uploadData.backgroundArgb = await assertColor(options.backgroundColor)
-					logger?.debug('computed backgroundColor audio status')
-				}
 			} catch (error) {
 				logger?.warn({ trace: (error as any).stack }, 'failed to obtain extra info')
 			}
@@ -494,8 +498,8 @@ export const generateWAMessageContent = async (
 			}
 		}
 
-		if (options.backgroundColor) {
-			extContent.backgroundArgb = await assertColor(options.backgroundColor)
+		if (hasBackgroundColor(options)) {
+			extContent.backgroundArgb = assertColor(options.backgroundColor!)
 		}
 
 		if (options.font) {
@@ -564,6 +568,19 @@ export const generateWAMessageContent = async (
 		m.pinInChatMessage.senderTimestampMs = Date.now()
 
 		m.messageContextInfo.messageAddOnDurationInSecs = message.type === 1 ? message.time || 86400 : 0
+	} else if (hasNonNullishProperty(message, 'keep') || hasNonNullishProperty(message, 'unkeep')) {
+		const undo = !hasNonNullishProperty(message, 'keep')
+		const key = undo ? (message as { unkeep: WAMessageKey }).unkeep : (message as { keep: WAMessageKey }).keep
+		if (!key.id || !key.remoteJid) {
+			throw new Boom('keep and unkeep require the key of the message', { statusCode: 400 })
+		}
+
+		const { remoteJid, fromMe, id, participant } = key
+		m.keepInChatMessage = {
+			key: { remoteJid, fromMe: !!fromMe, id, ...(participant ? { participant } : {}) },
+			keepType: undo ? proto.KeepType.UNDO_KEEP_FOR_ALL : proto.KeepType.KEEP_FOR_ALL,
+			timestampMs: Date.now()
+		}
 	} else if (hasNonNullishProperty(message, 'buttonReply')) {
 		switch (message.type) {
 			case 'template':
@@ -616,6 +633,14 @@ export const generateWAMessageContent = async (
 		m.eventMessage.extraGuestsAllowed = message.event.extraGuestsAllowed
 		m.eventMessage.isScheduleCall = message.event.isScheduleCall ?? false
 		m.eventMessage.location = message.event.location
+		if (message.event.reminderOffsetSec !== undefined) {
+			if (!Number.isInteger(message.event.reminderOffsetSec) || message.event.reminderOffsetSec < 0) {
+				throw new Boom('event.reminderOffsetSec must be a whole number of seconds, 0 or more', { statusCode: 400 })
+			}
+
+			m.eventMessage.hasReminder = true
+			m.eventMessage.reminderOffsetSec = message.event.reminderOffsetSec
+		}
 	} else if (hasNonNullishProperty(message, 'poll')) {
 		message.poll.selectableCount ||= 0
 		message.poll.toAnnouncementGroup ||= false
@@ -1266,7 +1291,7 @@ export function getAggregateVotesInPollMessage(
 		[]
 	const voteHashMap = opts.reduce(
 		(acc, opt) => {
-			const hash = sha256(Buffer.from(opt.optionName || '')).toString()
+			const hash = sha256(Buffer.from(opt.optionName || '')).toString('base64')
 			acc[hash] = {
 				name: opt.optionName || '',
 				voters: []
@@ -1283,7 +1308,7 @@ export function getAggregateVotesInPollMessage(
 		}
 
 		for (const option of vote.selectedOptions || []) {
-			const hash = option.toString()
+			const hash = Buffer.from(option).toString('base64')
 			let data = voteHashMap[hash]
 			if (!data) {
 				voteHashMap[hash] = {

@@ -40,6 +40,25 @@ import { downloadAndProcessHistorySyncNotification } from './history'
 import type { ILogger } from './logger'
 import { buildMergedTcTokenIndexWrite, resolveTcTokenJid } from './tc-token-utils'
 
+const emitMemberTag = ({ key, message, messageTimestamp }: WAMessage, ev: BaileysEventEmitter) => {
+	const protocolMsg = normalizeMessageContent(message)?.protocolMessage
+	if (
+		protocolMsg?.type !== proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE ||
+		!protocolMsg.memberLabel ||
+		!isJidGroup(key.remoteJid ?? undefined)
+	) {
+		return
+	}
+
+	ev.emit('group.member-tag.update', {
+		groupId: jidNormalizedUser(key.remoteJid!),
+		label: protocolMsg.memberLabel.label ?? '',
+		participant: key.participant!,
+		participantAlt: key.participantAlt!,
+		messageTimestamp: Number(messageTimestamp) || undefined
+	})
+}
+
 type ProcessMessageContext = {
 	shouldProcessHistoryMsg: boolean
 	placeholderResendCache?: CacheStore
@@ -594,6 +613,7 @@ const processMessage = async (
 								type: 'notify',
 								requestId: response.stanzaId!
 							})
+							emitMemberTag(finalMsg, ev)
 						} catch (err) {
 							logger?.warn({ err, stanzaId: response.stanzaId }, 'failed to decode placeholder resend response')
 						}
@@ -619,17 +639,7 @@ const processMessage = async (
 				])
 				break
 			case proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE:
-				const labelAssociationMsg = protocolMsg.memberLabel
-				if (labelAssociationMsg) {
-					ev.emit('group.member-tag.update', {
-						groupId: chat.id!,
-						label: labelAssociationMsg.label ?? '',
-						participant: message.key.participant!,
-						participantAlt: message.key.participantAlt!,
-						messageTimestamp: Number(message.messageTimestamp)
-					})
-				}
-
+				emitMemberTag(message, ev)
 				break
 			case proto.Message.ProtocolMessage.Type.LID_MIGRATION_MAPPING_SYNC:
 				const encodedPayload = protocolMsg.lidMigrationMappingSyncMessage?.encodedMappingPayload!

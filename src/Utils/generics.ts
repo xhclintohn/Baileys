@@ -1,5 +1,5 @@
 import { Boom } from '@hapi/boom'
-import { createHash, randomBytes } from 'crypto'
+import { createHash, randomBytes, randomInt } from 'crypto'
 import type Long from 'long'
 import { proto } from '../../WAProto/index.js'
 const baileysVersion = [2, 3000, 1057620564]
@@ -79,7 +79,7 @@ export const generateParticipantHashV2 = (participants: string[]): string => {
 export const encodeWAMessage = (message: proto.IMessage) => writeRandomPadMax16(proto.Message.encode(message).finish())
 
 export const generateRegistrationId = (): number => {
-	return randomBytes(2).readUInt16LE(0) & 16383
+	return randomInt(1, 16381)
 }
 
 export const encodeBigEndian = (e: number, t = 4) => {
@@ -270,7 +270,8 @@ export const fetchLatestWaWebVersion = async (options: RequestInit = {}) => {
 				'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 		}
 
-		const headers = { ...defaultHeaders, ...options.headers }
+		const headers = new Headers(defaultHeaders)
+		new Headers(options.headers).forEach((value, name) => headers.set(name, value))
 
 		const response = await fetch('https://web.whatsapp.com/sw.js', {
 			...options,
