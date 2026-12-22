@@ -131,6 +131,7 @@ export type EventMessageOptions = {
     isCancelled?: boolean;
     isScheduleCall?: boolean;
     extraGuestsAllowed?: boolean;
+    reminderOffsetSec?: number;
     messageSecret?: Uint8Array<ArrayBufferLike>;
 };
 export type ArticleCardOptions = {
@@ -385,6 +386,10 @@ export type AnyMessageContent = AnyRegularMessageContent | ({
 } & AssociableMessage) | {
     delete: WAMessageKey;
 } | {
+    keep: WAMessageKey;
+} | {
+    unkeep: WAMessageKey;
+} | {
     disappearingMessagesInChat: boolean | number;
 } | {
     limitSharing: boolean;
@@ -431,7 +436,7 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
     ephemeralExpiration?: number | string;
     mediaUploadTimeoutMs?: number;
     statusJidList?: string[];
-    backgroundColor?: string;
+    backgroundColor?: string | number;
     font?: number;
     broadcast?: boolean;
 };
@@ -460,7 +465,7 @@ export type MediaGenerationOptions = {
     mediaCache?: CacheStore;
     mediaUploadTimeoutMs?: number;
     options?: RequestInit;
-    backgroundColor?: string;
+    backgroundColor?: string | number;
     font?: number;
 };
 export type MessageContentGenerationOptions = MediaGenerationOptions & {
