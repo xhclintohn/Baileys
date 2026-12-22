@@ -18,7 +18,6 @@ import {
 	jidNormalizedUser
 } from '../WABinary'
 import { makeBusinessSocket } from './business'
-import { extractGroupMetadata } from './groups'
 
 export const makeCommunitiesSocket = (config: SocketConfig) => {
 	const sock = makeBusinessSocket(config)
@@ -79,16 +78,6 @@ export const makeCommunitiesSocket = (config: SocketConfig) => {
 					attrs: {},
 					content: [communityNode]
 				})
-				data[meta.id] = meta
-			}
-		} else {
-			const groupsChild = getBinaryNodeChild(result, 'groups')
-			for (const groupNode of getBinaryNodeChildren(groupsChild, 'group')) {
-				if (!getBinaryNodeChild(groupNode, 'parent')) {
-					continue
-				}
-
-				const meta = extractCommunityMetadata({ tag: 'result', attrs: {}, content: [groupNode] })
 				data[meta.id] = meta
 			}
 		}
@@ -434,11 +423,7 @@ export const makeCommunitiesSocket = (config: SocketConfig) => {
 }
 
 export const extractCommunityMetadata = (result: BinaryNode) => {
-	const community = getBinaryNodeChild(result, 'community')
-	if (!community) {
-		return extractGroupMetadata(result)
-	}
-
+	const community = getBinaryNodeChild(result, 'community')!
 	const descChild = getBinaryNodeChild(community, 'description')
 	let desc: string | undefined
 	let descId: string | undefined

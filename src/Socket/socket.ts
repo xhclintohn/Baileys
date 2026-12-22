@@ -971,13 +971,13 @@ export const makeSocket = (config: SocketConfig) => {
                                 return
                         }
 
+                        qrTimer = setTimeout(genPairQR, qrMs)
+                        qrMs = qrTimeout || 20_000
+
                         if (!renderer.next()) {
                                 void end(new Boom('QR refs attempts ended', { statusCode: DisconnectReason.timedOut }))
                                 return
                         }
-
-                        qrTimer = setTimeout(genPairQR, qrMs)
-                        qrMs = qrTimeout || 20_000
                 }
 
                 genPairQR()
