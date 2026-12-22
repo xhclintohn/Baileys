@@ -6,13 +6,12 @@ import type { AnyMessageContent, MediaConnInfo, MessageReceiptType, ChatThemeCol
 import { MessageRetryManager } from '../Utils/index.js';
 import { reportSpam, reportTarget } from './report.js';
 import { type SpamReportOptions } from '../Types/Report.js';
-import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
+import { type BinaryNode, type FullJid, type JidWithDevice } from '../WABinary/index.js';
 import { USyncQuery } from '../WAUSync/index.js';
 import { type ChannelStatusOptions } from './channelStatus.js';
 import { ToxicHandler, type GroupMusicStatusContent, type GroupStatusOptions } from './groupStatus.js';
 export declare const PARTICIPANT_ENCRYPTION_BATCH_SIZE = 10;
 export declare function mapInBatches<T, R>(items: readonly T[], worker: (item: T) => Promise<R>, batchSize?: number): Promise<R[]>;
-export declare const getEncMediaType: (message: proto.IMessage | null | undefined, depth?: number) => string | undefined;
 export type PendingNewsletterAck = {
     mutation: boolean;
     result: Promise<BinaryNode | Boom>;
@@ -65,7 +64,7 @@ export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAc
         url: string;
     } | proto.Message.IChatCustomImageWallpaper, options?: ChatWallpaperOptions & MessageRelayOptions) => Promise<string>;
     toxicHandler: ToxicHandler;
-    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | NodeCache<JidWithDevice[]>;
+    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | NodeCache<FullJid[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
@@ -360,6 +359,7 @@ export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAc
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../WAUSync").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../WAUSync").USyncQueryResultList[] | undefined>;
+    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, options?: import("../Utils").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;

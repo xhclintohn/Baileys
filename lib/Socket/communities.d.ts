@@ -110,7 +110,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         url: string;
     } | proto.Message.IChatCustomImageWallpaper, options?: import("../Types").ChatWallpaperOptions & import("../Types").MessageRelayOptions) => Promise<string>;
     toxicHandler: import("./groupStatus.js").ToxicHandler;
-    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../WABinary").JidWithDevice[]>;
+    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../WABinary").FullJid[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
@@ -405,6 +405,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
+    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, options?: import("../Utils").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
