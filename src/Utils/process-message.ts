@@ -33,6 +33,7 @@ import {
 	jidEncode,
 	jidNormalizedUser
 } from '../WABinary'
+import { storeAppStateSyncKey } from './chat-utils'
 import { aesDecryptGCM, aesEncryptGCM, hmacSign, sha256 } from './crypto'
 import { getKeyAuthor, toNumber } from './generics'
 import { downloadAndProcessHistorySyncNotification } from './history'
@@ -512,7 +513,12 @@ const processMessage = async (
 							const strKeyId = Buffer.from(keyId!.keyId!).toString('base64')
 							newKeys.push(strKeyId)
 
-							await keyStore.set({ 'app-state-sync-key': { [strKeyId]: keyData! } })
+							if (await storeAppStateSyncKey(keyStore, strKeyId, keyData!)) {
+								logger?.warn(
+									{ keyId: strKeyId },
+									'app state sync key id shared again with different key data, keeping both'
+								)
+							}
 
 							newAppStateSyncKeyId = strKeyId
 						}

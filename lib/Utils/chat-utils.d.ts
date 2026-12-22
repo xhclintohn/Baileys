@@ -1,11 +1,14 @@
 import { proto } from '../../WAProto/index.js';
-import type { BaileysEventEmitter, ChatModification, ChatMutation, Contact, InitialAppStateSyncOptions, LTHashState, WAPatchCreate, WAPatchName } from '../Types/index.js';
+import type { BaileysEventEmitter, ChatModification, ChatMutation, Contact, InitialAppStateSyncOptions, LTHashState, SignalKeyStore, WAPatchCreate, WAPatchName } from '../Types/index.js';
 import { type BinaryNode } from '../WABinary/index.js';
 import type { ILogger } from './logger.js';
 type FetchAppStateSyncKey = (keyId: string) => Promise<proto.Message.IAppStateSyncKeyData | null | undefined>;
 export type ChatMutationMap = {
     [index: string]: ChatMutation;
 };
+export declare const MAX_APP_STATE_SYNC_KEY_VERSIONS = 4;
+export declare const getAppStateSyncKeyVersionIds: (keyId: string) => string[];
+export declare const storeAppStateSyncKey: (keyStore: SignalKeyStore, keyId: string, keyData: proto.Message.IAppStateSyncKeyData) => Promise<boolean>;
 type Mac = {
     indexMac: Uint8Array;
     valueMac: Uint8Array;

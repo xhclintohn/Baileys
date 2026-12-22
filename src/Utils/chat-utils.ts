@@ -11,6 +11,7 @@ import type {
 	InitialAppStateSyncOptions,
 	LastMessageList,
 	LTHashState,
+	SignalKeyStore,
 	WAPatchCreate,
 	WAPatchName
 } from '../Types'
@@ -40,6 +41,63 @@ const mutationKeys = (keydata: Uint8Array) => {
 		snapshotMacKey: keys.snapshotMacKey,
 		patchMacKey: keys.patchMacKey
 	}
+}
+
+export const MAX_APP_STATE_SYNC_KEY_VERSIONS = 4
+
+export const getAppStateSyncKeyVersionIds = (keyId: string) => {
+	const ids = [keyId]
+	for (let i = 1; i < MAX_APP_STATE_SYNC_KEY_VERSIONS; i++) ids.push(`${keyId}.${i}`)
+	return ids
+}
+
+const sameKeyBytes = (a: Uint8Array | null | undefined, b: Uint8Array | null | undefined) =>
+	!!a?.length && !!b?.length && Buffer.compare(Buffer.from(a), Buffer.from(b)) === 0
+
+export const storeAppStateSyncKey = async (
+	keyStore: SignalKeyStore,
+	keyId: string,
+	keyData: proto.Message.IAppStateSyncKeyData
+) => {
+	const ids = getAppStateSyncKeyVersionIds(keyId)
+	const stored = await keyStore.get('app-state-sync-key', ids)
+	const current = stored[keyId]
+	const write: Record<string, proto.Message.IAppStateSyncKeyData | null> = { [keyId]: keyData }
+	const keep = !!current?.keyData?.length && !sameKeyBytes(current.keyData, keyData.keyData)
+	if (keep) {
+		const earlier = [current]
+		for (const id of ids.slice(1)) {
+			const data = stored[id]
+			if (
+				data?.keyData?.length &&
+				!sameKeyBytes(data.keyData, keyData.keyData) &&
+				!earlier.some(key => sameKeyBytes(key.keyData, data.keyData))
+			) {
+				earlier.push(data)
+			}
+		}
+
+		ids.slice(1).forEach((id, i) => {
+			if (earlier[i] || stored[id]) write[id] = earlier[i] ?? null
+		})
+	}
+
+	await keyStore.set({ 'app-state-sync-key': write })
+	return keep
+}
+
+const fetchAppStateSyncKeyVersions = async (getAppStateSyncKey: FetchAppStateSyncKey, base64Key: string) => {
+	const versions: ReturnType<typeof mutationKeys>[] = []
+	const seen: Uint8Array[] = []
+	for (const id of getAppStateSyncKeyVersionIds(base64Key)) {
+		const keyEnc = await getAppStateSyncKey(id)
+		if (keyEnc?.keyData?.length && !seen.some(bytes => sameKeyBytes(bytes, keyEnc.keyData))) {
+			seen.push(keyEnc.keyData)
+			versions.push(mutationKeys(keyEnc.keyData))
+		}
+	}
+
+	return versions
 }
 
 const generateMac = (
@@ -217,16 +275,16 @@ export const decodeSyncdMutations = async (
 	validateMacs: boolean
 ) => {
 	const ltGenerator = makeLtHashGenerator(initialState)
-	const derivedKeyCache = new Map<string, ReturnType<typeof mutationKeys>>()
+	const derivedKeyCache = new Map<string, ReturnType<typeof mutationKeys>[]>()
 
 	for (const msgMutation of msgMutations) {
 		const operation = 'operation' in msgMutation ? msgMutation.operation : proto.SyncdMutation.SyncdOperation.SET
 		const record =
 			'record' in msgMutation && !!msgMutation.record ? msgMutation.record : (msgMutation as proto.ISyncdRecord)
 
-		let key: ReturnType<typeof mutationKeys>
+		let keyVersions: ReturnType<typeof mutationKeys>[]
 		try {
-			key = await getKey(record.keyId!.id!)
+			keyVersions = await getKey(record.keyId!.id!)
 		} catch (err) {
 			if (isMissingKeyError(err)) throw err
 			continue
@@ -235,11 +293,17 @@ export const decodeSyncdMutations = async (
 		const content = record.value!.blob!
 		const encContent = content.subarray(0, -32)
 		const ogValueMac = content.subarray(-32)
+		let key = keyVersions[0]!
 		if (validateMacs) {
-			const contentHmac = generateMac(operation!, encContent, record.keyId!.id!, key.valueMacKey)
-			if (Buffer.compare(contentHmac, ogValueMac) !== 0) {
+			const match = keyVersions.find(
+				version =>
+					Buffer.compare(generateMac(operation!, encContent, record.keyId!.id!, version.valueMacKey), ogValueMac) === 0
+			)
+			if (!match) {
 				continue
 			}
+
+			key = match
 		}
 
 		let result: Uint8Array
@@ -278,14 +342,13 @@ export const decodeSyncdMutations = async (
 			return cached
 		}
 
-		const keyEnc = await getAppStateSyncKey(base64Key)
-		if (!keyEnc) {
+		const keys = await fetchAppStateSyncKeyVersions(getAppStateSyncKey, base64Key)
+		if (!keys.length) {
 			throw new Boom(`failed to find key "${base64Key}" to decode mutation`, {
 				data: { isMissingKey: true, msgMutations }
 			})
 		}
 
-		const keys = mutationKeys(keyEnc.keyData!)
 		derivedKeyCache.set(base64Key, keys)
 		return keys
 	}
@@ -301,22 +364,20 @@ export const decodeSyncdPatch = async (
 ) => {
 	if (validateMacs) {
 		const base64Key = Buffer.from(msg.keyId!.id!).toString('base64')
-		const mainKeyObj = await getAppStateSyncKey(base64Key)
-		if (!mainKeyObj) {
+		const mainKeys = await fetchAppStateSyncKeyVersions(getAppStateSyncKey, base64Key)
+		if (!mainKeys.length) {
 			throw new Boom(`failed to find key "${base64Key}" to decode patch`, { data: { isMissingKey: true, msg } })
 		}
 
-		const mainKey = mutationKeys(mainKeyObj.keyData!)
 		const mutationmacs = msg.mutations!.map(mutation => mutation.record!.value!.blob!.slice(-32))
-
-		const patchMac = generatePatchMac(
-			msg.snapshotMac!,
-			mutationmacs,
-			toNumber(msg.version!.version),
-			name,
-			mainKey.patchMacKey
+		const patchMacValid = mainKeys.some(
+			mainKey =>
+				Buffer.compare(
+					generatePatchMac(msg.snapshotMac!, mutationmacs, toNumber(msg.version!.version), name, mainKey.patchMacKey),
+					msg.patchMac!
+				) === 0
 		)
-		if (Buffer.compare(patchMac, msg.patchMac!) !== 0) {
+		if (!patchMacValid) {
 			throw new Boom('Invalid patch mac')
 		}
 	}
@@ -424,14 +485,19 @@ export const decodeSyncdSnapshot = async (
 
 	if (validateMacs) {
 		const base64Key = Buffer.from(snapshot.keyId!.id!).toString('base64')
-		const keyEnc = await getAppStateSyncKey(base64Key)
-		if (!keyEnc) {
+		const keyVersions = await fetchAppStateSyncKeyVersions(getAppStateSyncKey, base64Key)
+		if (!keyVersions.length) {
 			throw new Boom(`failed to find key "${base64Key}" to decode mutation`, { data: { isMissingKey: true } })
 		}
 
-		const result = mutationKeys(keyEnc.keyData!)
-		const computedSnapshotMac = generateSnapshotMac(newState.hash, newState.version, name, result.snapshotMacKey)
-		if (Buffer.compare(snapshot.mac!, computedSnapshotMac) !== 0) {
+		const snapshotMacValid = keyVersions.some(
+			version =>
+				Buffer.compare(
+					snapshot.mac!,
+					generateSnapshotMac(newState.hash, newState.version, name, version.snapshotMacKey)
+				) === 0
+		)
+		if (!snapshotMacValid) {
 			logger?.warn({ name, version: newState.version }, 'LTHash verification failed on snapshot, continuing with partial state')
 		}
 	}
@@ -499,14 +565,19 @@ export const decodePatches = async (
 
 		if (validateMacs) {
 			const base64Key = Buffer.from(keyId!.id!).toString('base64')
-			const keyEnc = await getAppStateSyncKey(base64Key)
-			if (!keyEnc) {
+			const keyVersions = await fetchAppStateSyncKeyVersions(getAppStateSyncKey, base64Key)
+			if (!keyVersions.length) {
 				throw new Boom(`failed to find key "${base64Key}" to decode mutation`, { data: { isMissingKey: true } })
 			}
 
-			const result = mutationKeys(keyEnc.keyData!)
-			const computedSnapshotMac = generateSnapshotMac(newState.hash, newState.version, name, result.snapshotMacKey)
-			if (Buffer.compare(snapshotMac!, computedSnapshotMac) !== 0) {
+			const snapshotMacValid = keyVersions.some(
+				version =>
+					Buffer.compare(
+						snapshotMac!,
+						generateSnapshotMac(newState.hash, newState.version, name, version.snapshotMacKey)
+					) === 0
+			)
+			if (!snapshotMacValid) {
 				logger?.warn({ name, version: newState.version }, 'LTHash verification failed, skipping remaining patches')
 				break
 			}
