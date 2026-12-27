@@ -14,14 +14,17 @@ import {
 	getBinaryNodeChild,
 	getBinaryNodeChildren,
 	getBinaryNodeChildString,
+	isLidUser,
+	isPnUser,
 	jidEncode,
 	jidNormalizedUser
 } from '../WABinary'
+import { learnLIDMappings } from '../Signal/lid-mapping'
 import { makeBusinessSocket } from './business'
 
 export const makeCommunitiesSocket = (config: SocketConfig) => {
 	const sock = makeBusinessSocket(config)
-	const { authState, ev, query, upsertMessage, requestAppStateSyncKey } = sock
+	const { authState, ev, query, signalRepository, upsertMessage, requestAppStateSyncKey } = sock
 
 	const autoResolveSyncKey = makeSyncKeyAutoResolver({ authState, requestKey: requestAppStateSyncKey })
 
@@ -44,9 +47,30 @@ export const makeCommunitiesSocket = (config: SocketConfig) => {
 			content
 		})
 
+	const learnFromMetadata = async (metadata: GroupMetadata) => {
+		const pairs = []
+		for (const participant of metadata.participants) {
+			if (participant.phoneNumber) {
+				pairs.push({ lid: participant.id, pn: participant.phoneNumber })
+			}
+
+			if (participant.lid) {
+				pairs.push({ lid: participant.lid, pn: participant.id })
+			}
+		}
+
+		if (pairs.length > 0) {
+			await learnLIDMappings(signalRepository, pairs).catch((error: any) =>
+				logger.warn({ error }, 'failed to learn LID mappings from community metadata')
+			)
+		}
+
+		return metadata
+	}
+
 	const communityMetadata = async (jid: string) => {
 		const result = await communityQuery(jid, 'get', [{ tag: 'query', attrs: { request: 'interactive' } }])
-		return extractCommunityMetadata(result)
+		return learnFromMetadata(extractCommunityMetadata(result))
 	}
 
 	const communityFetchAllParticipating = async () => {
@@ -80,6 +104,10 @@ export const makeCommunitiesSocket = (config: SocketConfig) => {
 				})
 				data[meta.id] = meta
 			}
+		}
+
+		for (const meta of Object.values(data)) {
+			await learnFromMetadata(meta)
 		}
 
 		sock.ev.emit('groups.update', Object.values(data))
@@ -457,6 +485,8 @@ export const extractCommunityMetadata = (result: BinaryNode) => {
 		participants: getBinaryNodeChildren(community, 'participant').map(({ attrs }) => {
 			return {
 				id: attrs.jid!,
+				phoneNumber: isLidUser(attrs.jid) && isPnUser(attrs.phone_number) ? attrs.phone_number : undefined,
+				lid: isPnUser(attrs.jid) && isLidUser(attrs.lid) ? attrs.lid : undefined,
 				admin: (attrs.type || null) as GroupParticipant['admin']
 			}
 		}),

@@ -67,6 +67,7 @@ import {
 	S_WHATSAPP_NET
 } from '../WABinary'
 import { type StatusData, USyncQuery, USyncUser } from '../WAUSync'
+import { learnLIDMappings } from '../Signal/lid-mapping'
 import { makeSocket } from './socket.js'
 
 export const buildProfilePictureQueryContent = (
@@ -168,9 +169,9 @@ export const makeChatsSocket = (config: SocketConfig) => {
 			downloadAndProcessHistorySyncNotification(notification, config.options, logger),
 		applyChunk: async (data: any, meta: any) => {
 			if (data.lidPnMappings?.length) {
-				await signalRepository.lidMapping
-					.storeLIDPNMappings(data.lidPnMappings)
-					.catch((err: any) => logger.warn({ err }, 'failed to store LID-PN mappings from history sync'))
+				await learnLIDMappings(signalRepository, data.lidPnMappings, { emit: false }).catch((err: any) =>
+					logger.warn({ err }, 'failed to store LID-PN mappings from history sync')
+				)
 			}
 
 			await storeTcTokensFromHistorySync(data.chats, signalRepository, authState.keys, logger)
@@ -213,6 +214,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	let historySyncPausedTimeout: NodeJS.Timeout | undefined
 
 	const blockedCollections = new Set<WAPatchName>()
+	const requestedAppStateKeys = new Set<string>()
 
 	const hadUserPlaceholderResendCache = !!config.placeholderResendCache
 
@@ -692,6 +694,20 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		}
 	}
 
+	const requestMissingKeys = (err: unknown) => {
+		const missingKeyIds: string[] = (err as any)?.data?.missingKeyIds ?? []
+		const keyIds = missingKeyIds.filter(id => !requestedAppStateKeys.has(id))
+		if (!keyIds.length) return
+		const request = (sock as any).requestMissingAppStateKeys as ((ids: string[]) => Promise<unknown>) | undefined
+		if (!request) return
+		for (const id of keyIds) requestedAppStateKeys.add(id)
+		logger.info({ keyIds }, 'asking the phone for missing app state sync keys')
+		request(keyIds).catch(error => {
+			for (const id of keyIds) requestedAppStateKeys.delete(id)
+			logger.warn({ err: error, keyIds }, 'failed to ask for missing app state sync keys')
+		})
+	}
+
 	const resyncAppState = ev.createBufferedFunction(
 		async (collections: readonly WAPatchName[], isInitialSync: boolean) => {
 			const appStateSyncKeyCache = new Map<string, proto.Message.IAppStateSyncKeyData | null>()
@@ -745,7 +761,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 							tag: 'collection',
 							attrs: {
 								name,
-								version: state.version.toString(),
+								version: shouldForceSnapshot || !state.version ? '0' : state.version.toString(),
 								return_snapshot: (shouldForceSnapshot || !state.version).toString()
 							}
 						})
@@ -832,6 +848,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 									`${name} blocked on missing key from v${states[name].version}, parking after ${attemptsMap[name]} attempts`
 								)
 								blockedCollections.add(name)
+								requestMissingKeys(error)
 								collectionsToHandle.delete(name)
 							} else if (isMissingKeyError(error)) {
 								logger.info(
@@ -1036,42 +1053,63 @@ export const makeChatsSocket = (config: SocketConfig) => {
 						throw syncErr
 					}
 				}
-				const { patch, state } = encodeResult
-
-				const node: BinaryNode = {
-					tag: 'iq',
-					attrs: {
-						to: S_WHATSAPP_NET,
-						type: 'set',
-						xmlns: 'w:sync:app:state'
-					},
-					content: [
-						{
-							tag: 'sync',
-							attrs: {},
-							content: [
-								{
-									tag: 'collection',
-									attrs: {
-										name,
-										version: (state.version - 1).toString(),
-										return_snapshot: 'false'
-									},
-									content: [
-										{
-											tag: 'patch',
-											attrs: {},
-											content: proto.SyncdPatch.encode(patch).finish()
-										}
-									]
-								}
-							]
+				for (let attempt = 0; ; attempt++) {
+					const { patch, state } = encodeResult
+					const node: BinaryNode = {
+						tag: 'iq',
+						attrs: {
+							to: S_WHATSAPP_NET,
+							type: 'set',
+							xmlns: 'w:sync:app:state'
+						},
+						content: [
+							{
+								tag: 'sync',
+								attrs: {},
+								content: [
+									{
+										tag: 'collection',
+										attrs: {
+											name,
+											version: (state.version - 1).toString(),
+											return_snapshot: 'false'
+										},
+										content: [
+											{
+												tag: 'patch',
+												attrs: {},
+												content: proto.SyncdPatch.encode(patch).finish()
+											}
+										]
+									}
+								]
+							}
+						]
+					}
+					try {
+						await query(node)
+					} catch (err: any) {
+						const status = err?.output?.statusCode ?? err?.data ?? err?.statusCode
+						if (status !== 409 || attempt >= 1) {
+							throw err
 						}
-					]
-				}
-				await query(node)
 
-				await authState.keys.set({ 'app-state-sync-version': { [name]: state } })
+						logger.warn({ name }, 'app-state collection changed by another device, resyncing and retrying patch')
+						await resyncAppState([name], false)
+						const { [name]: freshVersion } = await authState.keys.get('app-state-sync-version', [name])
+						initial = freshVersion ? ensureLTHashStateVersion(freshVersion) : newLTHashState()
+						encodeResult = await encodeSyncdPatch(
+							patchCreate,
+							authState.creds.myAppStateKeyId || myAppStateKeyId,
+							initial,
+							getAppStateSyncKey
+						)
+						continue
+					}
+
+					await authState.keys.set({ 'app-state-sync-version': { [name]: state } })
+					break
+				}
 			}, authState?.creds?.me?.id || 'app-patch')
 		})
 
@@ -1143,7 +1181,28 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		return props
 	}
 
-	const chatModify = (mod: ChatModification, jid: string) => {
+	const syncAppStateInBackground = () => {
+		if (authState.creds.accountSyncCounter) return
+		logger.info('No history sync to wait for, syncing app state in the background')
+		resyncAppState(ALL_WA_PATCH_NAMES, false)
+			.then(() => {
+				if (!authState.creds.accountSyncCounter) {
+					ev.flush()
+					ev.emit('creds.update', { accountSyncCounter: 1 })
+				}
+			})
+			.catch(error => onUnexpectedError(error, 'initial app state sync'))
+	}
+
+	const chatModify = async (mod: ChatModification, jid: string) => {
+		if ('star' in mod) {
+			for (const message of mod.star.messages) {
+				await appPatch(chatModificationToAppPatch({ star: { ...mod.star, messages: [message] } }, jid))
+			}
+
+			return
+		}
+
 		const patch = chatModificationToAppPatch(mod, jid)
 		return appPatch(patch)
 	}
@@ -1157,7 +1216,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		)
 	}
 
-	const star = (jid: string, messages: { id: string; fromMe?: boolean }[], star: boolean) => {
+	const star = (jid: string, messages: { id: string; fromMe?: boolean; participant?: string | null }[], star: boolean) => {
 		return chatModify(
 			{
 				star: {
@@ -1377,6 +1436,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 				syncState = SyncState.Online
 				logger.info('History sync skipped, transitioning to Online state and flushing buffer')
 				ev.flush()
+				syncAppStateInBackground()
 			}
 		}
 
@@ -1488,6 +1548,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 			logger.info('History sync is disabled by config, not waiting for notification. Transitioning to Online.')
 			syncState = SyncState.Online
 			setTimeout(() => ev.flush(), 0)
+			syncAppStateInBackground()
 			return
 		}
 
@@ -1509,9 +1570,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 				logger.warn('Timeout in AwaitingInitialSync, forcing state to Online and flushing buffer')
 				syncState = SyncState.Online
 				ev.flush()
-
-				const accountSyncCounter = (authState.creds.accountSyncCounter || 0) + 1
-				ev.emit('creds.update', { accountSyncCounter })
+				syncAppStateInBackground()
 			}
 		}, 20_000)
 	})
@@ -1535,7 +1594,7 @@ export const makeChatsSocket = (config: SocketConfig) => {
 
 	ev.on('lid-mapping.update', async ({ lid, pn }) => {
 		try {
-			await signalRepository.lidMapping.storeLIDPNMappings([{ lid, pn }])
+			await learnLIDMappings(signalRepository, [{ lid, pn }], { emit: false })
 		} catch (error) {
 			logger.warn({ lid, pn, error }, 'Failed to store LID-PN mapping')
 		}

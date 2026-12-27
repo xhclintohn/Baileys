@@ -52,6 +52,7 @@ import {
         xmppPreKey,
         xmppSignedPreKey
 } from '../Utils'
+import { learnLIDMappings } from '../Signal/lid-mapping'
 import { makeMutex } from '../Utils/make-mutex'
 import { normalizeMessageContent } from '../Utils/messages'
 import { makeOfflineNodeProcessor, type MessageType } from '../Utils/offline-node-processor'
@@ -99,7 +100,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
         const newsletterServerIds = new LRUCache<string, string>({ max: 1024 })
 
-        const sock = makeMessagesSocket(config, pendingMessageAcks, newsletterServerIds)
+        const sentMessageRecipients = new LRUCache<string, Set<string>>({ max: 1024 })
+        const sock = makeMessagesSocket(config, pendingMessageAcks, newsletterServerIds, sentMessageRecipients)
         const {
                 ev,
                 authState,
@@ -125,7 +127,8 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 placeholderResendCache,
                 userDevicesCache,
                 devicesMutex,
-                offlineResume
+                offlineResume,
+                groupMetadata
         } = sock as typeof sock & { placeholderResendCache: CacheStore }
 
         const getLIDForPN = signalRepository.lidMapping.getLIDForPN.bind(signalRepository.lidMapping)
@@ -442,13 +445,11 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                         for (const profile of addedProfiles) {
                                                 const pn = typeof profile === 'string' ? profile : (profile?.pn ?? profile?.jid ?? null)
                                                 if (lid && pn) {
-                                                        const mapping = { lid, pn }
-                                                        ev.emit('lid-mapping.update', mapping)
-                                                        mappings.push(mapping)
+                                                        mappings.push({ lid, pn })
                                                 }
                                         }
 
-                                        await signalRepository.lidMapping.storeLIDPNMappings(mappings)
+                                        await learnLIDMappings(signalRepository, mappings)
                                 }
 
                                 break
@@ -1326,6 +1327,76 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                 await msgRetryCache.set(key, newValue)
         }
 
+        const isLidJid = (jid: string) => !!isLidUser(jid) || !!isHostedLidUser(jid)
+        const isOwnRetryAccount = (jid: string) => {
+                const { id: meId, lid: meLid } = authState.creds.me!
+                return isLidJid(jid) ? !!meLid && areJidsSameUser(jid, meLid) : areJidsSameUser(jid, meId)
+        }
+        const getRetryRequesterCandidates = async (requester: string): Promise<string[]> => {
+                const user = jidNormalizedUser(requester)
+                const candidates = [user]
+                try {
+                        const alternate = isLidJid(user)
+                                ? await signalRepository.lidMapping.getPNForLID(user)
+                                : await signalRepository.lidMapping.getLIDForPN(user, { useUSync: false })
+                        if (alternate) {
+                                candidates.push(jidNormalizedUser(alternate))
+                        }
+                } catch (err) {
+                        logger.warn({ err, requester }, 'failed to resolve alternate addressing for retry requester')
+                }
+                return candidates
+        }
+        const isAllowedRetryRequester = async (
+                remoteJid: string,
+                id: string,
+                msg: proto.IMessage,
+                requester: string
+        ): Promise<boolean> => {
+                if (isOwnRetryAccount(requester)) {
+                        return true
+                }
+                const content = normalizeMessageContent(msg)
+                if (isJidStatusBroadcast(remoteJid)) {
+                        const reactionTargetKey = content?.reactionMessage?.key || content?.encReactionMessage?.targetMessageKey
+                        if (reactionTargetKey) {
+                                if (reactionTargetKey.fromMe) {
+                                        return false
+                                }
+                                if (reactionTargetKey.participant) {
+                                        const targetUser = jidNormalizedUser(reactionTargetKey.participant)
+                                        const candidates = await getRetryRequesterCandidates(requester)
+                                        return candidates.some(
+                                                candidate => isLidJid(candidate) === isLidJid(targetUser) && candidate === targetUser
+                                        )
+                                }
+                        }
+                }
+                const recordedRecipients = sentMessageRecipients.get(`${remoteJid}\u0000${id}`)
+                if (recordedRecipients) {
+                        const candidates = await getRetryRequesterCandidates(requester)
+                        if (candidates.some(candidate => recordedRecipients.has(candidate))) {
+                                return true
+                        }
+                        if (!isJidGroup(remoteJid) || !config.cachedGroupMetadata) {
+                                return false
+                        }
+                }
+                if (!isJidGroup(remoteJid)) {
+                        return true
+                }
+                const candidates = await getRetryRequesterCandidates(requester)
+                const isMember = (metadata: any) =>
+                        !!metadata?.participants?.some(({ id, lid, phoneNumber }: any) =>
+                                [id, lid, phoneNumber].some(jid => !!jid && candidates.includes(jidNormalizedUser(jid)))
+                        )
+                const cached = await config.cachedGroupMetadata?.(remoteJid).catch(() => undefined)
+                if (isMember(cached)) {
+                        return true
+                }
+                return isMember(await groupMetadata(remoteJid).catch(() => undefined))
+        }
+
         const sendMessagesAgain = async (
                 key: WAMessageKey,
                 ids: string[],
@@ -1362,7 +1433,16 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                                 }
                         }
 
+                        if (msg && !(await isAllowedRetryRequester(remoteJid, id, msg, participant))) {
+                                logger.warn({ jid: remoteJid, id, participant }, 'ignoring retry request from a non-recipient')
+                                msg = undefined
+                        }
+
                         msgs.push(msg)
+                }
+
+                if (!msgs.some(Boolean)) {
+                        return
                 }
 
                 const sendToAll = !jidDecode(participant)?.device
@@ -1624,17 +1704,10 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
 
                         const alt = msg.key.participantAlt || msg.key.remoteJidAlt
                         if (!!alt) {
-                                const altServer = jidDecode(alt)?.server
                                 const primaryJid = msg.key.participant || msg.key.remoteJid!
-                                if (altServer === 'lid') {
-                                        if (!(await signalRepository.lidMapping.getPNForLID(alt))) {
-                                                await signalRepository.lidMapping.storeLIDPNMappings([{ lid: alt, pn: primaryJid }])
-                                                await signalRepository.migrateSession(primaryJid, alt)
-                                        }
-                                } else {
-                                        await signalRepository.lidMapping.storeLIDPNMappings([{ lid: primaryJid, pn: alt }])
-                                        await signalRepository.migrateSession(alt, primaryJid)
-                                }
+                                await learnLIDMappings(signalRepository, [{ lid: alt, pn: primaryJid }]).catch(error =>
+                                        logger.warn({ alt, primaryJid, error }, 'failed to learn LID mapping from message alt')
+                                )
                         }
 
                         await messageMutex.mutex(async () => {
@@ -2172,7 +2245,7 @@ export const makeMessagesRecvSocket = (config: SocketConfig) => {
                         ignoreJid = !isNodeFromMe || isJidGroup(attrs.from) ? attrs.from : attrs.recipient
                 }
                 if (ignoreJid && ignoreJid !== S_WHATSAPP_NET && shouldIgnoreJid(ignoreJid)) {
-                        await sendMessageAck(node, type === 'message' ? NACK_REASONS.UnhandledError : undefined)
+                        await sendMessageAck(node)
                         return
                 }
 

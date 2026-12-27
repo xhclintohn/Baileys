@@ -1,6 +1,6 @@
 import { Boom } from '@hapi/boom'
 import { proto } from '../../WAProto/index.js'
-import type { GroupMetadata, GroupParticipant, ParticipantAction, SocketConfig, WAMessageKey } from '../Types'
+import type { GroupMetadata, GroupParticipant, LIDMapping, ParticipantAction, SocketConfig, WAMessageKey } from '../Types'
 import { WAMessageAddressingMode, WAMessageStubType } from '../Types'
 import { generateMessageIDV2, unixTimestampSeconds } from '../Utils'
 import {
@@ -8,16 +8,51 @@ import {
 	getBinaryNodeChild,
 	getBinaryNodeChildren,
 	getBinaryNodeChildString,
+	isHostedLidUser,
+	isHostedPnUser,
 	isLidUser,
 	isPnUser,
 	jidEncode,
 	jidNormalizedUser
 } from '../WABinary'
+import { learnLIDMappings } from '../Signal/lid-mapping'
 import { makeChatsSocket } from './chats'
+
+export const isLidJid = (jid: string | undefined) => Boolean(isLidUser(jid) || isHostedLidUser(jid))
+export const isPnJid = (jid: string | undefined) => Boolean(isPnUser(jid) || isHostedPnUser(jid))
+
+export const addLIDMapping = (pairs: LIDMapping[], a?: string, b?: string) => {
+	if (!a || !b) return
+	if (isLidJid(a) && isPnJid(b)) {
+		pairs.push({ lid: a, pn: b })
+	} else if (isPnJid(a) && isLidJid(b)) {
+		pairs.push({ lid: b, pn: a })
+	}
+}
+
+export const collectGroupMetadataLidMappings = (metadata: GroupMetadata): LIDMapping[] => {
+	const pairs: LIDMapping[] = []
+	addLIDMapping(pairs, metadata.owner, metadata.ownerPn)
+	addLIDMapping(pairs, metadata.subjectOwner, metadata.subjectOwnerPn)
+	addLIDMapping(pairs, metadata.descOwner, metadata.descOwnerPn)
+	for (const participant of metadata.participants) {
+		addLIDMapping(pairs, participant.id, participant.phoneNumber)
+		addLIDMapping(pairs, participant.id, participant.lid)
+	}
+	return pairs
+}
 
 export const makeGroupsSocket = (config: SocketConfig) => {
 	const sock = makeChatsSocket(config)
-	const { authState, ev, query, upsertMessage } = sock
+	const { authState, ev, query, upsertMessage, signalRepository } = sock
+	const { logger } = config
+
+	const storeLidMappings = async (pairs: LIDMapping[]) => {
+		if (!pairs.length) return
+		await learnLIDMappings(signalRepository, pairs).catch(err =>
+			logger.warn({ err }, 'failed to store LID-PN mappings from group metadata')
+		)
+	}
 
 	const groupQuery = async (jid: string, type: 'get' | 'set', content: BinaryNode[]) =>
 		query({
@@ -30,9 +65,14 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 			content
 		})
 
+	const learnFromMetadata = async (metadata: GroupMetadata) => {
+		await storeLidMappings(collectGroupMetadataLidMappings(metadata))
+		return metadata
+	}
+
 	const groupMetadata = async (jid: string) => {
 		const result = await groupQuery(jid, 'get', [{ tag: 'query', attrs: { request: 'interactive' } }])
-		return extractGroupMetadata(result)
+		return learnFromMetadata(extractGroupMetadata(result))
 	}
 
 	const groupFetchAllParticipating = async () => {
@@ -55,6 +95,7 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 			]
 		})
 		const data: { [_: string]: GroupMetadata } = {}
+		const lidMappings: LIDMapping[] = []
 		const groupsChild = getBinaryNodeChild(result, 'groups')
 		if (groupsChild) {
 			const groups = getBinaryNodeChildren(groupsChild, 'group')
@@ -65,9 +106,11 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 					content: [groupNode]
 				})
 				data[meta.id] = meta
+				lidMappings.push(...collectGroupMetadataLidMappings(meta))
 			}
 		}
 
+		await storeLidMappings(lidMappings)
 		sock.ev.emit('groups.update', Object.values(data))
 
 		return data
@@ -101,7 +144,7 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 					}))
 				}
 			])
-			return extractGroupMetadata(result)
+			return learnFromMetadata(extractGroupMetadata(result))
 		},
 		groupLeave: async (id: string) => {
 			await groupQuery('@g.us', 'set', [
@@ -262,7 +305,7 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 		),
 		groupGetInviteInfo: async (code: string) => {
 			const results = await groupQuery('@g.us', 'get', [{ tag: 'invite', attrs: { code } }])
-			return extractGroupMetadata(results)
+			return learnFromMetadata(extractGroupMetadata(results))
 		},
 		groupToggleEphemeral: async (jid: string, ephemeralExpiration: number) => {
 			const content: BinaryNode = ephemeralExpiration
@@ -275,6 +318,21 @@ export const makeGroupsSocket = (config: SocketConfig) => {
 		},
 		groupMemberAddMode: async (jid: string, mode: 'admin_add' | 'all_member_add') => {
 			await groupQuery(jid, 'set', [{ tag: 'member_add_mode', attrs: {}, content: mode }])
+		},
+		groupAllowAdminReports: async (jid: string, allow: boolean) => {
+			await groupQuery(jid, 'set', [{ tag: allow ? 'allow_admin_reports' : 'not_allow_admin_reports', attrs: {} }])
+		},
+		groupFetchAdminReports: async (jid: string) => {
+			const result = await groupQuery(jid, 'get', [{ tag: 'reports', attrs: {} }])
+			return extractGroupAdminReports(result)
+		},
+		groupReportMessageToAdmins: async (jid: string, messageId: string) => {
+			if (!messageId) {
+				throw new Boom('messageId is required', { statusCode: 400 })
+			}
+			await groupQuery(jid, 'set', [
+				{ tag: 'reports', attrs: {}, content: [{ tag: 'report', attrs: { message_id: messageId } }] }
+			])
 		},
 		groupJoinApprovalMode: async (jid: string, mode: 'on' | 'off') => {
 			await groupQuery(jid, 'set', [
@@ -345,6 +403,7 @@ export const extractGroupMetadata = (result: BinaryNode) => {
 		linkedParent: getBinaryNodeChild(group, 'linked_parent')?.attrs.jid || undefined,
 		restrict: !!getBinaryNodeChild(group, 'locked'),
 		announce: !!getBinaryNodeChild(group, 'announcement'),
+		allowAdminReports: !!getBinaryNodeChild(group, 'allow_admin_reports'),
 		isCommunity: !!getBinaryNodeChild(group, 'parent'),
 		isCommunityAnnounce: !!getBinaryNodeChild(group, 'default_sub_group'),
 		suspended: !!getBinaryNodeChild(group, 'suspended'),
@@ -353,8 +412,8 @@ export const extractGroupMetadata = (result: BinaryNode) => {
 		participants: getBinaryNodeChildren(group, 'participant').map(({ attrs }) => {
 			return {
 				id: attrs.jid!,
-				phoneNumber: isLidUser(attrs.jid) && isPnUser(attrs.phone_number) ? attrs.phone_number : undefined,
-				lid: isPnUser(attrs.jid) && isLidUser(attrs.lid) ? attrs.lid : undefined,
+				phoneNumber: isLidJid(attrs.jid) && isPnJid(attrs.phone_number) ? attrs.phone_number : undefined,
+				lid: isPnJid(attrs.jid) && isLidJid(attrs.lid) ? attrs.lid : undefined,
 				username: attrs.participant_username || attrs.username || undefined,
 				admin: (attrs.type || null) as GroupParticipant['admin']
 			}
@@ -362,6 +421,21 @@ export const extractGroupMetadata = (result: BinaryNode) => {
 		ephemeralDuration: eph ? +eph : undefined
 	}
 	return metadata
+}
+
+export const extractGroupAdminReports = (result: BinaryNode) => {
+	const reportsNode = getBinaryNodeChild(result, 'reports')
+	if (!reportsNode) {
+		return []
+	}
+	return getBinaryNodeChildren(reportsNode, 'report')
+		.filter(node => node.attrs.message_id)
+		.map(node => ({
+			messageId: node.attrs.message_id!,
+			reporters: getBinaryNodeChildren(node, 'reporter')
+				.filter(child => child.attrs.jid)
+				.map(child => ({ jid: child.attrs.jid!, timestamp: Number(child.attrs.timestamp) || 0 }))
+		}))
 }
 
 export type GroupsSocket = ReturnType<typeof makeGroupsSocket>
