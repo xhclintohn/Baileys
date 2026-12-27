@@ -2,6 +2,31 @@ import * as constants from './constants'
 import { type FullJid, jidDecode } from './jid-utils'
 import type { BinaryNode, BinaryNodeCodingOptions } from './types'
 
+const AD_JID_SERVERS = new Set(['s.whatsapp.net', 'lid', 'hosted', 'hosted.lid'])
+const AD_DEVICE_REGEX = /^(?:0|[1-9]\d{0,2})$/
+const getLosslessJid = (str: string) => {
+	const decoded = jidDecode(str)
+	if (!decoded) {
+		return undefined
+	}
+	const { user, server, device } = decoded
+	const sepIdx = str.indexOf('@')
+	if (!server || str.indexOf('@', sepIdx + 1) !== -1) {
+		return undefined
+	}
+	if (device === undefined) {
+		return `${user}@${server}` === str ? decoded : undefined
+	}
+	if (!AD_JID_SERVERS.has(server)) {
+		return undefined
+	}
+	const parts = str.slice(0, sepIdx).split(':')
+	if (parts.length !== 2 || parts[0]!.includes('_') || !AD_DEVICE_REGEX.test(parts[1]!) || device > 255) {
+		return undefined
+	}
+	return decoded
+}
+
 export const encodeBinaryNode = (
 	node: BinaryNode,
 	opts: Pick<BinaryNodeCodingOptions, 'TAGS' | 'TOKEN_MAP'> = constants,
@@ -199,7 +224,7 @@ const encodeBinaryNodeInner = (
 		} else if (isHex(str)) {
 			writePackedBytes(str, 'hex')
 		} else {
-			const decodedJid = jidDecode(str)
+			const decodedJid = getLosslessJid(str)
 			if (decodedJid) {
 				writeJid(decodedJid)
 			} else {
