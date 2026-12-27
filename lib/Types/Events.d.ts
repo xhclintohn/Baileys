@@ -145,6 +145,18 @@ export type BaileysEventMap = {
         id: string;
         locked: boolean;
     };
+    'chats.lock-settings': {
+        hideLockedChats: boolean;
+        hasSecretCode: boolean;
+    };
+    'chats.clear': {
+        id: string;
+        keepStarred: boolean;
+        messageRange: proto.SyncActionValue.ISyncActionMessageRange;
+    };
+    'favorites.update': {
+        ids: string[];
+    };
     'settings.update': {
         setting: 'unarchiveChats';
         value: boolean;

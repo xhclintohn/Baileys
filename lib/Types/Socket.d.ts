@@ -79,6 +79,6 @@ export type SocketConfig = {
     options: RequestInit;
     getMessage: (key: WAMessageKey) => Promise<proto.IMessage | undefined>;
     cachedGroupMetadata: (jid: string) => Promise<GroupMetadata | undefined>;
-    makeSignalRepository: (auth: SignalAuthState, logger: ILogger, pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>) => SignalRepositoryWithLIDStore;
+    makeSignalRepository: (auth: SignalAuthState, logger: ILogger, pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>, onMappingUpdate?: (mapping: LIDMapping) => void) => SignalRepositoryWithLIDStore;
 };
 //# sourceMappingURL=Socket.d.ts.map
