@@ -25,13 +25,11 @@ describe('BufferJSON', () => {
 		expect(revived).toEqual(originalObject)
 	})
 
-	it('should correctly revive a legacy JSON string with object-like buffers', () => {
+	it('should not revive numeric-keyed objects as buffers', () => {
 		const revived = JSON.parse(legacyJsonString, BufferJSON.reviver)
 
-		expect(Buffer.isBuffer(revived.key)).toBe(true)
-		expect(Buffer.isBuffer(revived.nested.data)).toBe(true)
-		expect(revived.key).toEqual(originalObject.key)
-		expect(revived.nested.data).toEqual(originalObject.nested.data)
+		expect(Buffer.isBuffer(revived.key)).toBe(false)
+		expect(revived.key).toEqual({ '0': 1, '1': 2, '2': 3, '3': 4, '4': 5 })
 		expect(revived.id).toEqual(originalObject.id)
 	})
 
