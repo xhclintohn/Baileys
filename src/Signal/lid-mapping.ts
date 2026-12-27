@@ -1,7 +1,84 @@
 import { LRUCache } from 'lru-cache'
 import type { LIDMapping, SignalKeyStoreWithTransaction } from '../Types'
 import type { ILogger } from '../Utils/logger'
-import { isHostedPnUser, isLidUser, isPnUser, jidDecode, jidNormalizedUser, WAJIDDomains } from '../WABinary'
+import {
+	isHostedLidUser,
+	isHostedPnUser,
+	isLidUser,
+	isPnUser,
+	jidDecode,
+	jidNormalizedUser,
+	WAJIDDomains
+} from '../WABinary'
+
+export type NormalizedLIDMapping = {
+	lid: string
+	pn: string
+	lidUser: string
+	pnUser: string
+	hosted: boolean
+}
+
+export const normalizeLIDMapping = (pair: LIDMapping): NormalizedLIDMapping | undefined => {
+	const sides = [pair.lid, pair.pn]
+	const lidJid = sides.find(jid => isLidUser(jid) || isHostedLidUser(jid))
+	const pnJid = sides.find(jid => isPnUser(jid) || isHostedPnUser(jid))
+	if (!lidJid || !pnJid) {
+		return undefined
+	}
+
+	const hosted = !!isHostedLidUser(lidJid)
+	if (hosted !== !!isHostedPnUser(pnJid)) {
+		return undefined
+	}
+
+	const lidUser = jidDecode(lidJid)?.user
+	const pnUser = jidDecode(pnJid)?.user
+	if (!lidUser || !pnUser) {
+		return undefined
+	}
+
+	return {
+		lid: `${lidUser}@${hosted ? 'hosted.lid' : 'lid'}`,
+		pn: `${pnUser}@${hosted ? 'hosted' : 's.whatsapp.net'}`,
+		lidUser,
+		pnUser,
+		hosted
+	}
+}
+
+export type LIDMappingLearner = {
+	lidMapping: LIDMappingStore
+	migrateSession: (fromJid: string, toJid: string) => Promise<unknown>
+	learnLIDMappings?: (pairs: LIDMapping[], options?: { emit?: boolean }) => Promise<LIDMapping[]>
+}
+
+export const learnLIDMappings = async (
+	repository: LIDMappingLearner,
+	pairs: LIDMapping[],
+	options?: { emit?: boolean }
+): Promise<LIDMapping[]> => {
+	if (repository.learnLIDMappings) {
+		return repository.learnLIDMappings(pairs, options)
+	}
+
+	const learned: LIDMapping[] = []
+	for (const pair of pairs) {
+		const normalized = normalizeLIDMapping(pair)
+		if (!normalized) {
+			continue
+		}
+
+		try {
+			await repository.migrateSession(normalized.pn, normalized.lid)
+			learned.push(...(await repository.lidMapping.storeLIDPNMappings([normalized], options)))
+		} catch {
+			continue
+		}
+	}
+
+	return learned
+}
 
 export class LIDMappingStore {
 	private readonly mappingCache = new LRUCache<string, string>({
@@ -12,6 +89,10 @@ export class LIDMappingStore {
 	private readonly keys: SignalKeyStoreWithTransaction
 	private readonly logger: ILogger
 
+	private onMappingsStored?: (mappings: LIDMapping[]) => void
+	private onMappingUpdate?: (mapping: LIDMapping) => void
+	onBeforeStore?: (mappings: NormalizedLIDMapping[]) => Promise<void>
+
 	private pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
 
 	private readonly inflightLIDLookups = new Map<string, Promise<LIDMapping[] | null>>()
@@ -20,42 +101,61 @@ export class LIDMappingStore {
 	constructor(
 		keys: SignalKeyStoreWithTransaction,
 		logger: ILogger,
-		pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
+		pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>,
+		onMappingUpdate?: (mapping: LIDMapping) => void
 	) {
 		this.keys = keys
 		this.pnToLIDFunc = pnToLIDFunc
+		this.onMappingUpdate = onMappingUpdate
 		this.logger = logger
 	}
 
-	async storeLIDPNMappings(pairs: LIDMapping[]): Promise<void> {
-		if (pairs.length === 0) return
+	setOnMappingsStored(handler: ((mappings: LIDMapping[]) => void) | undefined): void {
+		this.onMappingsStored = handler
+	}
 
-		const validatedPairs: Array<{ pnUser: string; lidUser: string }> = []
-		for (const { lid, pn } of pairs) {
-			if (!((isLidUser(lid) && isPnUser(pn)) || (isPnUser(lid) && isLidUser(pn)))) {
-				this.logger.warn(`Invalid LID-PN mapping: ${lid}, ${pn}`)
+	setOnBeforeStore(handler: ((mappings: NormalizedLIDMapping[]) => Promise<void>) | undefined): void {
+		this.onBeforeStore = handler
+	}
+
+	async storeLIDPNMappings(pairs: LIDMapping[], options?: { emit?: boolean; skipBeforeStore?: boolean }): Promise<LIDMapping[]> {
+		if (pairs.length === 0) return []
+
+		const validatedPairs: NormalizedLIDMapping[] = []
+		for (const pair of pairs) {
+			const normalized = normalizeLIDMapping(pair)
+			if (!normalized) {
+				this.logger.warn(`Invalid LID-PN mapping: ${pair.lid}, ${pair.pn}`)
 				continue
 			}
 
-			const lidDecoded = jidDecode(lid)
-			const pnDecoded = jidDecode(pn)
-			if (!lidDecoded || !pnDecoded) continue
-
-			validatedPairs.push({ pnUser: pnDecoded.user, lidUser: lidDecoded.user })
-		}
-
-		if (validatedPairs.length === 0) return
-
-		const byPn = new Map<string, string>()
-		for (const { pnUser, lidUser } of validatedPairs) {
-			for (const [otherPn, otherLid] of byPn) {
-				if (otherLid === lidUser && otherPn !== pnUser) byPn.delete(otherPn)
+			if (
+				this.mappingCache.get(`pn:${normalized.pnUser}`) === normalized.lidUser &&
+				this.mappingCache.get(`lid:${normalized.lidUser}`) === normalized.pnUser
+			) {
+				continue
 			}
 
-			byPn.set(pnUser, lidUser)
+			validatedPairs.push(normalized)
 		}
 
-		const finalPairs = [...byPn].map(([pnUser, lidUser]) => ({ pnUser, lidUser }))
+		if (validatedPairs.length === 0) return []
+
+		const byPn = new Map<string, NormalizedLIDMapping>()
+		for (const pair of validatedPairs) {
+			for (const [otherPn, other] of byPn) {
+				if (other.lidUser === pair.lidUser && otherPn !== pair.pnUser) byPn.delete(otherPn)
+			}
+
+			byPn.set(pair.pnUser, pair)
+		}
+
+		const finalPairs = [...byPn.values()]
+		if (finalPairs.length === 0) return []
+
+		if (!options?.skipBeforeStore && this.onBeforeStore) {
+			await this.onBeforeStore(finalPairs)
+		}
 
 		const readKeys = new Set<string>()
 		for (const { pnUser, lidUser } of finalPairs) {
@@ -98,7 +198,14 @@ export class LIDMappingStore {
 			}
 		}
 
-		if (Object.keys(pairMap).length === 0) return
+		if (Object.keys(pairMap).length === 0) {
+			for (const { pnUser, lidUser } of finalPairs) {
+				this.mappingCache.set(`pn:${pnUser}`, lidUser)
+				this.mappingCache.set(`lid:${lidUser}`, pnUser)
+			}
+
+			return []
+		}
 
 		if (deletions.size > 0) {
 			const verify = await this.keys.get('lid-mapping', [...deletions.keys()])
@@ -133,17 +240,41 @@ export class LIDMappingStore {
 			this.mappingCache.set(`pn:${pnUser}`, lidUser)
 			this.mappingCache.set(`lid:${lidUser}`, pnUser)
 		}
+
+		const storedMappings = finalPairs
+			.filter(({ pnUser, lidUser }) => pairMap[pnUser] === lidUser)
+			.map(({ lid, pn }) => ({ lid, pn }))
+		if (options?.emit !== false && storedMappings.length > 0) {
+			try {
+				this.onMappingsStored?.(storedMappings)
+			} catch (error) {
+				this.logger.warn({ error }, 'lid-mapping.update handler failed')
+			}
+
+			if (this.onMappingUpdate) {
+				for (const mapping of storedMappings) {
+					try {
+						this.onMappingUpdate(mapping)
+					} catch (err) {
+						this.logger.error({ err }, 'LID mapping listener failed')
+					}
+				}
+			}
+		}
+
+		return storedMappings
 	}
 
-	async getLIDForPN(pn: string): Promise<string | null> {
-		return (await this.getLIDsForPNs([pn]))?.[0]?.lid || null
+	async getLIDForPN(pn: string, options?: boolean | { useUSync?: boolean }): Promise<string | null> {
+		return (await this.getLIDsForPNs([pn], options))?.[0]?.lid || null
 	}
 
-	async getLIDsForPNs(pns: string[]): Promise<LIDMapping[] | null> {
+	async getLIDsForPNs(pns: string[], options?: boolean | { useUSync?: boolean }): Promise<LIDMapping[] | null> {
+		const useUSync = typeof options === 'boolean' ? options : options?.useUSync !== false
 		if (pns.length === 0) return null
 
 		const sortedPns = [...new Set(pns)].sort()
-		const cacheKey = sortedPns.join(',')
+		const cacheKey = `${useUSync ? 'usync' : 'local'}:${sortedPns.join(',')}`
 
 		const inflight = this.inflightLIDLookups.get(cacheKey)
 		if (inflight) {
@@ -151,7 +282,7 @@ export class LIDMappingStore {
 			return inflight
 		}
 
-		const promise = this._getLIDsForPNsImpl(pns)
+		const promise = this._getLIDsForPNsImpl(pns, useUSync)
 		this.inflightLIDLookups.set(cacheKey, promise)
 
 		try {
@@ -161,7 +292,7 @@ export class LIDMappingStore {
 		}
 	}
 
-	private async _getLIDsForPNsImpl(pns: string[]): Promise<LIDMapping[] | null> {
+	private async _getLIDsForPNsImpl(pns: string[], useUSync = true): Promise<LIDMapping[] | null> {
 		const usyncFetch: { [_: string]: number[] } = {}
 		const successfulPairs: { [_: string]: LIDMapping } = {}
 		const pending: Array<{ pn: string; pnUser: string; decoded: ReturnType<typeof jidDecode> }> = []
@@ -238,22 +369,22 @@ export class LIDMappingStore {
 			}
 		}
 
-		if (Object.keys(usyncFetch).length > 0) {
+		if (useUSync && Object.keys(usyncFetch).length > 0) {
 			const result = await this.pnToLIDFunc?.(Object.keys(usyncFetch)) // this function already adds LIDs to mapping
 			if (result && result.length > 0) {
 				await this.storeLIDPNMappings(result)
 				for (const pair of result) {
-					const pnDecoded = jidDecode(pair.pn)
-					const pnUser = pnDecoded?.user
-					if (!pnUser) continue
-					const lidUser = jidDecode(pair.lid)?.user
-					if (!lidUser) continue
+					const normalized = normalizeLIDMapping(pair)
+					if (!normalized) continue
+					const { pnUser, lidUser } = normalized
+					const fetchKey = Object.keys(usyncFetch).find(key => jidDecode(key)?.user === pnUser)
+					if (!fetchKey) continue
 
-					for (const device of usyncFetch[pair.pn]!) {
+					for (const device of usyncFetch[fetchKey]!) {
 						const deviceSpecificLid = `${lidUser}${!!device ? `:${device}` : ``}@${device === 99 ? 'hosted.lid' : 'lid'}`
 
 						this.logger.trace(
-							`getLIDForPN: USYNC success for ${pair.pn} → ${deviceSpecificLid} (user mapping with device ${device})`
+							`getLIDForPN: USYNC success for ${normalized.pn} → ${deviceSpecificLid} (user mapping with device ${device})`
 						)
 
 						const deviceSpecificPn = `${pnUser}${!!device ? `:${device}` : ``}@${device === 99 ? 'hosted' : 's.whatsapp.net'}`
@@ -315,7 +446,7 @@ export class LIDMappingStore {
 		}
 
 		for (const lid of lids) {
-			if (!isLidUser(lid)) continue
+			if (!isLidUser(lid) && !isHostedLidUser(lid)) continue
 
 			const decoded = jidDecode(lid)
 			if (!decoded) continue

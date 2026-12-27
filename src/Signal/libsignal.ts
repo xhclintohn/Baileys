@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'async_hooks'
 // @ts-ignore
 import * as libsignal from 'libsignal'
 // @ts-ignore
@@ -7,20 +8,13 @@ import type { LIDMapping, SignalAuthState, SignalKeyStoreWithTransaction } from 
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal'
 import { generateSignalPubKey } from '../Utils'
 import type { ILogger } from '../Utils/logger'
-import {
-        isHostedLidUser,
-        isHostedPnUser,
-        isLidUser,
-        isPnUser,
-        jidDecode,
-        transferDevice,
-        WAJIDDomains
-} from '../WABinary'
+import { jidDecode, transferDevice, WAJIDDomains } from '../WABinary'
 import type { SenderKeyStore } from './Group/group_cipher'
 import { SenderKeyName } from './Group/sender-key-name'
 import { SenderKeyRecord } from './Group/sender-key-record'
 import { GroupCipher, GroupSessionBuilder, SenderKeyDistributionMessage } from './Group'
-import { LIDMappingStore } from './lid-mapping'
+import { makeKeyedMutex } from '../Utils/make-mutex'
+import { LIDMappingStore, normalizeLIDMapping } from './lid-mapping'
 
 /**
  * libsignal 6.0.0 passes whole session entries to console.info/console.warn when sessions
@@ -70,10 +64,23 @@ function extractIdentityFromPkmsg(ciphertext: Uint8Array): Uint8Array | undefine
 export function makeLibSignalRepository(
         auth: SignalAuthState,
         logger: ILogger,
-        pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>
+        pnToLIDFunc?: (jids: string[]) => Promise<LIDMapping[] | undefined>,
+        onMappingUpdate?: (mapping: LIDMapping) => void
 ): SignalRepositoryWithLIDStore {
-        const lidMapping = new LIDMappingStore(auth.keys as SignalKeyStoreWithTransaction, logger, pnToLIDFunc)
+        const lidMapping = new LIDMappingStore(
+                auth.keys as SignalKeyStoreWithTransaction,
+                logger,
+                pnToLIDFunc,
+                onMappingUpdate
+        )
         const storage = signalStorage(auth, lidMapping)
+        lidMapping.setOnBeforeStore(async mappings => {
+                for (const mapping of mappings) {
+                        await withAddressLocks([mapping.pnUser, mapping.lidUser], () =>
+                                migrateSessionLocked(mapping.pn, mapping.lid)
+                        )
+                }
+        })
 
         const parsedKeys = auth.keys as SignalKeyStoreWithTransaction
         const migratedSessionCache = new LRUCache<string, true>({
@@ -81,6 +88,21 @@ export function makeLibSignalRepository(
                 ttlAutopurge: true,
                 updateAgeOnGet: true
         })
+
+        const addressMutex = makeKeyedMutex()
+        const heldAddressLocks = new AsyncLocalStorage<Set<string>>()
+        const withAddressLocks = async <T>(keys: string[], work: () => Promise<T>): Promise<T> => {
+                const held = heldAddressLocks.getStore()
+                const pending = [...new Set(keys)].filter(key => !held?.has(key)).sort()
+                if (pending.length === 0) {
+                        return work()
+                }
+                const [first, ...rest] = pending as [string, ...string[]]
+                return addressMutex.mutex(first, () =>
+                        heldAddressLocks.run(new Set([...(held || []), first]), () => withAddressLocks(rest, work))
+                )
+        }
+        const addressLockKey = (jid: string) => jidDecode(jid)?.user || jid
 
         const ensureSenderKeyAndCreateSkdm = async (group: string, meId: string) => {
                 const senderName = jidToSignalSenderKeyName(group, meId)
@@ -92,6 +114,81 @@ export function makeLibSignalRepository(
 
                 const skdm = await new GroupSessionBuilder(storage).create(senderName)
                 return { senderName, skdm }
+        }
+
+        const migrateSessionLocked = async (
+                fromJid: string,
+                toJid: string
+        ): Promise<{ migrated: number; skipped: number; total: number }> => {
+                const normalized = normalizeLIDMapping({ lid: toJid, pn: fromJid })
+                if (!normalized) {
+                        return { migrated: 0, skipped: 0, total: 0 }
+                }
+                const { pnUser: user, lidUser } = normalized
+                const { [user]: storedDevices } = await parsedKeys.get('device-list', [user])
+                const fromDevice = (jidDecode(fromJid)?.device ?? 0).toString()
+                const userDevices = [...new Set([...(storedDevices || []), fromDevice, ...(normalized.hosted ? [] : ['0'])])]
+                const uncachedDevices = userDevices.filter(device => !migratedSessionCache.has(`${user}.${device}->${lidUser}`))
+                if (uncachedDevices.length === 0) {
+                        return { migrated: 0, skipped: userDevices.length, total: userDevices.length }
+                }
+                return parsedKeys.transaction(
+                        async (): Promise<{ migrated: number; skipped: number; total: number }> => {
+                                let migrated = 0
+                                let skipped = 0
+                                const sessionUpdates: { [key: string]: Uint8Array | null } = {}
+                                const identityUpdates: { [key: string]: Uint8Array | null } = {}
+                                for (const device of uncachedDevices) {
+                                        try {
+                                                const deviceNum = parseInt(device)
+                                                const pnJid = normalized.hosted
+                                                        ? `${user}:99@hosted`
+                                                        : deviceNum === 0
+                                                                ? `${user}@s.whatsapp.net`
+                                                                : `${user}:${deviceNum}@s.whatsapp.net`
+                                                const lidJid = transferDevice(pnJid, normalized.lid)
+                                                const pnAddr = jidToSignalProtocolAddress(pnJid).toString()
+                                                const lidAddr = jidToSignalProtocolAddress(lidJid).toString()
+                                                const { [pnAddr]: pnSession, [lidAddr]: lidSession } = await parsedKeys.get('session', [pnAddr, lidAddr])
+                                                if (pnSession) {
+                                                        const fromSession = libsignal.SessionRecord.deserialize(pnSession)
+                                                        const lidHasOpenSession = lidSession
+                                                                ? libsignal.SessionRecord.deserialize(lidSession).haveOpenSession()
+                                                                : false
+                                                        if (fromSession.haveOpenSession() && !lidHasOpenSession) {
+                                                                sessionUpdates[lidAddr] = fromSession.serialize()
+                                                                migrated++
+                                                        } else {
+                                                                skipped++
+                                                        }
+                                                        sessionUpdates[pnAddr] = null
+                                                } else {
+                                                        skipped++
+                                                }
+                                                const { [pnAddr]: pnIdentity, [lidAddr]: lidIdentity } = await parsedKeys.get('identity-key', [
+                                                        pnAddr,
+                                                        lidAddr
+                                                ])
+                                                if (pnIdentity && !lidIdentity) {
+                                                        identityUpdates[lidAddr] = pnIdentity
+                                                }
+                                                if (pnIdentity) {
+                                                        identityUpdates[pnAddr] = null
+                                                }
+                                                migratedSessionCache.set(`${user}.${device}->${lidUser}`, true)
+                                        } catch (error) {
+                                                skipped++
+                                                logger.warn({ fromJid, toJid, device, error }, 'failed to migrate session for device, continuing')
+                                        }
+                                }
+                                if (Object.keys(sessionUpdates).length > 0 || Object.keys(identityUpdates).length > 0) {
+                                        await parsedKeys.set({ session: sessionUpdates, 'identity-key': identityUpdates })
+                                }
+                                logger.debug({ fromJid, toJid, migrated, skipped }, 'session migration complete')
+                                return { migrated, skipped, total: uncachedDevices.length }
+                        },
+                        `migrate-${uncachedDevices.length}-sessions-${lidUser}`
+                )
         }
 
         const repository: SignalRepositoryWithLIDStore = {
@@ -138,56 +235,60 @@ export function makeLibSignalRepository(
                         }, item.groupId)
                 },
                 async decryptMessage({ jid, type, ciphertext }) {
-                        const addr = jidToSignalProtocolAddress(jid)
-                        const session = new libsignal.SessionCipher(storage, addr)
+                        return withAddressLocks([addressLockKey(jid)], async () => {
+                                const addr = jidToSignalProtocolAddress(jid)
+                                const session = new libsignal.SessionCipher(storage, addr)
 
-                        if (type === 'pkmsg') {
-                                const identityKey = extractIdentityFromPkmsg(ciphertext)
-                                if (identityKey) {
-                                        const addrStr = addr.toString()
-                                        const identityChanged = await storage.saveIdentity(addrStr, identityKey)
-                                        if (identityChanged) {
-                                                logger.info({ jid, addr: addrStr }, 'identity key changed or new contact, session will be re-established')
+                                if (type === 'pkmsg') {
+                                        const identityKey = extractIdentityFromPkmsg(ciphertext)
+                                        if (identityKey) {
+                                                const addrStr = addr.toString()
+                                                const identityChanged = await storage.saveIdentity(addrStr, identityKey)
+                                                if (identityChanged) {
+                                                        logger.info({ jid, addr: addrStr }, 'identity key changed or new contact, session will be re-established')
+                                                }
                                         }
                                 }
-                        }
 
-                        async function doDecrypt() {
-                                let result: Buffer
-                                switch (type) {
-                                        case 'pkmsg':
-                                                result = await session.decryptPreKeyWhisperMessage(ciphertext)
-                                                break
-                                        case 'msg':
-                                                result = await session.decryptWhisperMessage(ciphertext)
-                                                break
-                                }
-
-                                return result
-                        }
-
-                        return parsedKeys.transaction(async () => {
-                                try {
-                                        return await doDecrypt()
-                                } catch (err: any) {
-                                        if (type === 'msg' && err?.message?.includes('Bad MAC')) {
-                                                logger.warn({ jid, addr: addr.toString() }, 'Bad MAC on msg decrypt — clearing corrupt session to allow re-establishment')
-                                                await auth.keys.set({ session: { [addr.toString()]: null } })
+                                async function doDecrypt() {
+                                        let result: Buffer
+                                        switch (type) {
+                                                case 'pkmsg':
+                                                        result = await session.decryptPreKeyWhisperMessage(ciphertext)
+                                                        break
+                                                case 'msg':
+                                                        result = await session.decryptWhisperMessage(ciphertext)
+                                                        break
                                         }
-                                        throw err
+
+                                        return result
                                 }
-                        }, jid)
+
+                                return parsedKeys.transaction(async () => {
+                                        try {
+                                                return await doDecrypt()
+                                        } catch (err: any) {
+                                                if (type === 'msg' && err?.message?.includes('Bad MAC')) {
+                                                        logger.warn({ jid, addr: addr.toString() }, 'Bad MAC on msg decrypt — clearing corrupt session to allow re-establishment')
+                                                        await auth.keys.set({ session: { [addr.toString()]: null } })
+                                                }
+                                                throw err
+                                        }
+                                }, jid)
+                        })
                 },
 
                 async encryptMessage({ jid, data }) {
-                        const addr = jidToSignalProtocolAddress(jid)
-                        const cipher = new libsignal.SessionCipher(storage, addr)
+                        return withAddressLocks([addressLockKey(jid)], async () => {
+                                const addr = jidToSignalProtocolAddress(jid)
+                                const cipher = new libsignal.SessionCipher(storage, addr)
 
-                        return parsedKeys.transaction(async () => {
-                                const { type: sigType, body } = await cipher.encrypt(data)
-                                const type = sigType === 3 ? 'pkmsg' : 'msg'
-                                return { type, ciphertext: Buffer.from(body, 'binary') }
-                        }, jid)
+                                return parsedKeys.transaction(async () => {
+                                        const { type: sigType, body } = await cipher.encrypt(data)
+                                        const type = sigType === 3 ? 'pkmsg' : 'msg'
+                                        return { type, ciphertext: Buffer.from(body, 'binary') }
+                                }, jid)
+                        })
                 },
 
                 async encryptGroupMessage({ group, meId, data }) {
@@ -231,11 +332,13 @@ export function makeLibSignalRepository(
                 },
 
                 async injectE2ESession({ jid, session }) {
-                        logger.trace({ jid }, 'injecting E2EE session')
-                        const cipher = new libsignal.SessionBuilder(storage, jidToSignalProtocolAddress(jid))
-                        return parsedKeys.transaction(async () => {
-                                await cipher.initOutgoing(session as unknown as Parameters<typeof cipher.initOutgoing>[0])
-                        }, jid)
+                        return withAddressLocks([addressLockKey(jid)], async () => {
+                                logger.trace({ jid }, 'injecting E2EE session')
+                                const cipher = new libsignal.SessionBuilder(storage, jidToSignalProtocolAddress(jid))
+                                return parsedKeys.transaction(async () => {
+                                        await cipher.initOutgoing(session as unknown as Parameters<typeof cipher.initOutgoing>[0])
+                                }, jid)
+                        })
                 },
                 jidToSignalProtocolAddress(jid) {
                         return jidToSignalProtocolAddress(jid).toString()
@@ -285,129 +388,33 @@ export function makeLibSignalRepository(
                         fromJid: string,
                         toJid: string
                 ): Promise<{ migrated: number; skipped: number; total: number }> {
-                        if (!fromJid || (!isLidUser(toJid) && !isHostedLidUser(toJid))) return { migrated: 0, skipped: 0, total: 0 }
-
-                        if (!isPnUser(fromJid) && !isHostedPnUser(fromJid)) {
-                                return { migrated: 0, skipped: 0, total: 1 }
-                        }
-
-                        const { user } = jidDecode(fromJid)!
-
-                        logger.debug({ fromJid }, 'bulk device migration - loading all user devices')
-
-                        const { [user]: userDevices } = await parsedKeys.get('device-list', [user])
-                        if (!userDevices) {
-                                return { migrated: 0, skipped: 0, total: 0 }
-                        }
-
-                        const { device: fromDevice } = jidDecode(fromJid)!
-                        const fromDeviceStr = fromDevice?.toString() || '0'
-                        if (!userDevices.includes(fromDeviceStr)) {
-                                userDevices.push(fromDeviceStr)
-                        }
-
-                        const uncachedDevices = userDevices.filter(device => {
-                                const deviceKey = `${user}.${device}`
-                                return !migratedSessionCache.has(deviceKey)
-                        })
-
-                        const deviceSessionKeys = uncachedDevices.map(device => `${user}.${device}`)
-                        const existingSessions = await parsedKeys.get('session', deviceSessionKeys)
-
-                        const deviceJids: string[] = []
-                        for (const [sessionKey, sessionData] of Object.entries(existingSessions)) {
-                                if (sessionData) {
-                                        const deviceStr = sessionKey.split('.')[1]
-                                        if (!deviceStr) continue
-                                        const deviceNum = parseInt(deviceStr)
-                                        let jid = deviceNum === 0 ? `${user}@s.whatsapp.net` : `${user}:${deviceNum}@s.whatsapp.net`
-                                        if (deviceNum === 99) {
-                                                jid = `${user}:99@hosted`
-                                        }
-
-                                        deviceJids.push(jid)
+                        return withAddressLocks([addressLockKey(fromJid), addressLockKey(toJid)], () =>
+                                migrateSessionLocked(fromJid, toJid)
+                        )
+                },
+                async learnLIDMappings(
+                        pairs: LIDMapping[],
+                        options?: { emit?: boolean }
+                ): Promise<LIDMapping[]> {
+                        const learned: LIDMapping[] = []
+                        const seen = new Set<string>()
+                        for (const pair of pairs) {
+                                const normalized = normalizeLIDMapping(pair)
+                                if (!normalized || seen.has(normalized.pn)) {
+                                        continue
+                                }
+                                seen.add(normalized.pn)
+                                try {
+                                        const stored = await withAddressLocks([normalized.pnUser, normalized.lidUser], async () => {
+                                                await migrateSessionLocked(normalized.pn, normalized.lid)
+                                                return lidMapping.storeLIDPNMappings([normalized], { ...options, skipBeforeStore: true })
+                                        })
+                                        learned.push(...stored)
+                                } catch (error) {
+                                        logger.warn({ lid: normalized.lid, pn: normalized.pn, error }, 'failed to learn LID mapping, mapping not stored')
                                 }
                         }
-
-                        logger.debug(
-                                {
-                                        fromJid,
-                                        totalDevices: userDevices.length,
-                                        devicesWithSessions: deviceJids.length,
-                                        devices: deviceJids
-                                },
-                                'bulk device migration complete - all user devices processed'
-                        )
-
-                        return parsedKeys.transaction(
-                                async (): Promise<{ migrated: number; skipped: number; total: number }> => {
-                                        type MigrationOp = {
-                                                fromJid: string
-                                                toJid: string
-                                                pnUser: string
-                                                lidUser: string
-                                                deviceId: number
-                                                fromAddr: libsignal.ProtocolAddress
-                                                toAddr: libsignal.ProtocolAddress
-                                        }
-
-                                        const migrationOps: MigrationOp[] = deviceJids.map(jid => {
-                                                const lidWithDevice = transferDevice(jid, toJid)
-                                                const fromDecoded = jidDecode(jid)!
-                                                const toDecoded = jidDecode(lidWithDevice)!
-
-                                                return {
-                                                        fromJid: jid,
-                                                        toJid: lidWithDevice,
-                                                        pnUser: fromDecoded.user,
-                                                        lidUser: toDecoded.user,
-                                                        deviceId: fromDecoded.device || 0,
-                                                        fromAddr: jidToSignalProtocolAddress(jid),
-                                                        toAddr: jidToSignalProtocolAddress(lidWithDevice)
-                                                }
-                                        })
-
-                                        const totalOps = migrationOps.length
-                                        let migratedCount = 0
-
-                                        const pnAddrStrings = Array.from(new Set(migrationOps.map(op => op.fromAddr.toString())))
-                                        const pnSessions = await parsedKeys.get('session', pnAddrStrings)
-
-                                        const sessionUpdates: { [key: string]: Uint8Array | null } = {}
-
-                                        for (const op of migrationOps) {
-                                                const pnAddrStr = op.fromAddr.toString()
-                                                const lidAddrStr = op.toAddr.toString()
-
-                                                const pnSession = pnSessions[pnAddrStr]
-                                                if (pnSession) {
-                                                        const fromSession = libsignal.SessionRecord.deserialize(pnSession)
-                                                        if (fromSession.haveOpenSession()) {
-                                                                sessionUpdates[lidAddrStr] = fromSession.serialize()
-                                                                sessionUpdates[pnAddrStr] = null
-
-                                                                migratedCount++
-                                                        }
-                                                }
-                                        }
-
-                                        if (Object.keys(sessionUpdates).length > 0) {
-                                                await parsedKeys.set({ session: sessionUpdates })
-                                                logger.debug({ migratedSessions: migratedCount }, 'bulk session migration complete')
-
-                                                for (const op of migrationOps) {
-                                                        if (sessionUpdates[op.toAddr.toString()]) {
-                                                                const deviceKey = `${op.pnUser}.${op.deviceId}`
-                                                                migratedSessionCache.set(deviceKey, true)
-                                                        }
-                                                }
-                                        }
-
-                                        const skippedCount = totalOps - migratedCount
-                                        return { migrated: migratedCount, skipped: skippedCount, total: totalOps }
-                                },
-                                `migrate-${deviceJids.length}-sessions-${jidDecode(toJid)?.user}`
-                        )
+                        return learned
                 }
         }
 
