@@ -3,7 +3,7 @@ import { Boom } from '@hapi/boom';
 import Long from 'long';
 import { proto } from '../../WAProto/index.js';
 import type { MessageReceiptType, ArticleCardOptions, MessageRelayOptions, NewChatMessageCapInfo, SocketConfig, WAMessage, WAMessageKey } from '../Types/index.js';
-import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
+import { type BinaryNode, type FullJid } from '../WABinary/index.js';
 export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     sendArticleCard: (jid: string, card: ArticleCardOptions) => Promise<WAMessage | undefined>;
     sendMessageAck: (node: BinaryNode, errorCode?: number) => Promise<void>;
@@ -24,6 +24,10 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         messageSecret: Uint8Array;
         creatorJid?: string;
     }) => Promise<WAMessage>;
+    sendEventResponse: (jid: string, key: WAMessageKey, response: "going" | "notGoing" | "maybe", options?: {
+        extraGuestCount?: number;
+        messageSecret?: Uint8Array;
+    }) => Promise<WAMessage>;
     pinMessage: (jid: string, key: WAMessageKey, duration?: 86400 | 604800 | 2592000) => Promise<WAMessage>;
     unpinMessage: (jid: string, key: WAMessageKey) => Promise<WAMessage>;
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: MessageReceiptType) => Promise<void>;
@@ -41,7 +45,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         nodes: BinaryNode[];
         shouldIncludeDeviceIdentity: boolean;
     }>;
-    getUSyncDevices: (jids: string[], useCache: boolean, ignoreZeroDevices: boolean) => Promise<(JidWithDevice & {
+    getUSyncDevices: (jids: string[], useCache: boolean, ignoreZeroDevices: boolean) => Promise<(import("../WABinary").JidWithDevice & {
         jid: string;
     })[]>;
     updateMemberLabel: (jid: string, memberLabel: string) => Promise<string>;
@@ -52,7 +56,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         url: string;
     } | proto.Message.IChatCustomImageWallpaper, options?: import("../Types").ChatWallpaperOptions & MessageRelayOptions) => Promise<string>;
     toxicHandler: import("./groupStatus.js").ToxicHandler;
-    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | NodeCache<JidWithDevice[]>;
+    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | NodeCache<FullJid[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
@@ -314,6 +318,15 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     groupToggleEphemeral: (jid: string, ephemeralExpiration: number) => Promise<void>;
     groupSettingUpdate: (jid: string, setting: "announcement" | "not_announcement" | "locked" | "unlocked") => Promise<void>;
     groupMemberAddMode: (jid: string, mode: "admin_add" | "all_member_add") => Promise<void>;
+    groupAllowAdminReports: (jid: string, allow: boolean) => Promise<void>;
+    groupFetchAdminReports: (jid: string) => Promise<{
+        messageId: string;
+        reporters: {
+            jid: string;
+            timestamp: number;
+        }[];
+    }[]>;
+    groupReportMessageToAdmins: (jid: string, messageId: string) => Promise<void>;
     groupJoinApprovalMode: (jid: string, mode: "on" | "off") => Promise<void>;
     groupFetchAllParticipating: () => Promise<{
         [_: string]: import("../Types").GroupMetadata;
@@ -347,6 +360,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
+    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, options?: import("../Utils").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
@@ -386,6 +400,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     star: (jid: string, messages: {
         id: string;
         fromMe?: boolean;
+        participant?: string | null;
     }[], star: boolean) => Promise<void>;
     addOrEditQuickReply: (quickReply: import("../Types/Bussines.js").QuickReplyAction) => Promise<void>;
     removeQuickReply: (timestamp: string) => Promise<void>;
@@ -429,7 +444,8 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     onWhatsApp: (...phoneNumber: string[]) => Promise<{
         jid: string;
         exists: boolean;
-    }[] | undefined>;
+        lid?: string;
+    }[]>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<NewChatMessageCapInfo>;
     offlineResume: {

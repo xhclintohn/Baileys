@@ -24,7 +24,7 @@ export type PendingNewsletterAck = {
 };
 export declare const newsletterAckKey: (jid: string, id: string) => string;
 export declare const messageAckKey: (jid: string, id: string) => string;
-export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAcks?: Map<string, PendingNewsletterAck>, newsletterServerIds?: LRUCache<string, string>) => {
+export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAcks?: Map<string, PendingNewsletterAck>, newsletterServerIds?: LRUCache<string, string>, sentMessageRecipients?: LRUCache<string, Set<string>>) => {
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
     relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, newsletterSubscriberOnly, newsletterMutation, newsletterMessage, isSecret, protected: protectedSend, me: meOnly }: MessageRelayOptions & {
@@ -34,6 +34,10 @@ export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAc
     sendPollVote: (jid: string, pollCreationMessageKey: WAMessageKey, options: string | string[], pollInfo: {
         messageSecret: Uint8Array;
         creatorJid?: string;
+    }) => Promise<WAMessage>;
+    sendEventResponse: (jid: string, key: WAMessageKey, response: "going" | "notGoing" | "maybe", options?: {
+        extraGuestCount?: number;
+        messageSecret?: Uint8Array;
     }) => Promise<WAMessage>;
     pinMessage: (jid: string, key: WAMessageKey, duration?: 86400 | 604800 | 2592000) => Promise<WAMessage>;
     unpinMessage: (jid: string, key: WAMessageKey) => Promise<WAMessage>;
@@ -326,6 +330,15 @@ export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAc
     groupToggleEphemeral: (jid: string, ephemeralExpiration: number) => Promise<void>;
     groupSettingUpdate: (jid: string, setting: "announcement" | "not_announcement" | "locked" | "unlocked") => Promise<void>;
     groupMemberAddMode: (jid: string, mode: "admin_add" | "all_member_add") => Promise<void>;
+    groupAllowAdminReports: (jid: string, allow: boolean) => Promise<void>;
+    groupFetchAdminReports: (jid: string) => Promise<{
+        messageId: string;
+        reporters: {
+            jid: string;
+            timestamp: number;
+        }[];
+    }[]>;
+    groupReportMessageToAdmins: (jid: string, messageId: string) => Promise<void>;
     groupJoinApprovalMode: (jid: string, mode: "on" | "off") => Promise<void>;
     groupFetchAllParticipating: () => Promise<{
         [_: string]: import("../Types").GroupMetadata;
@@ -399,6 +412,7 @@ export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAc
     star: (jid: string, messages: {
         id: string;
         fromMe?: boolean;
+        participant?: string | null;
     }[], star: boolean) => Promise<void>;
     addOrEditQuickReply: (quickReply: import("../Types/Bussines.js").QuickReplyAction) => Promise<void>;
     removeQuickReply: (timestamp: string) => Promise<void>;
@@ -442,7 +456,8 @@ export declare const makeMessagesSocket: (config: SocketConfig, pendingMessageAc
     onWhatsApp: (...phoneNumber: string[]) => Promise<{
         jid: string;
         exists: boolean;
-    }[] | undefined>;
+        lid?: string;
+    }[]>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("../Types").NewChatMessageCapInfo>;
     offlineResume: {

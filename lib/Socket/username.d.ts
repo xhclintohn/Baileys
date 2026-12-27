@@ -129,6 +129,15 @@ export declare const makeUsernameSocket: (config: SocketConfig) => {
     groupToggleEphemeral: (jid: string, ephemeralExpiration: number) => Promise<void>;
     groupSettingUpdate: (jid: string, setting: "announcement" | "not_announcement" | "locked" | "unlocked") => Promise<void>;
     groupMemberAddMode: (jid: string, mode: "admin_add" | "all_member_add") => Promise<void>;
+    groupAllowAdminReports: (jid: string, allow: boolean) => Promise<void>;
+    groupFetchAdminReports: (jid: string) => Promise<{
+        messageId: string;
+        reporters: {
+            jid: string;
+            timestamp: number;
+        }[];
+    }[]>;
+    groupReportMessageToAdmins: (jid: string, messageId: string) => Promise<void>;
     groupJoinApprovalMode: (jid: string, mode: "on" | "off") => Promise<void>;
     groupFetchAllParticipating: () => Promise<{
         [_: string]: import("..").GroupMetadata;
@@ -165,6 +174,7 @@ export declare const makeUsernameSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("..").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("..").USyncQueryResultList[] | undefined>;
+    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: import("..").WAMediaUpload, options?: import("..").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
@@ -204,6 +214,7 @@ export declare const makeUsernameSocket: (config: SocketConfig) => {
     star: (jid: string, messages: {
         id: string;
         fromMe?: boolean;
+        participant?: string | null;
     }[], star: boolean) => Promise<void>;
     addOrEditQuickReply: (quickReply: import("../Types/Bussines").QuickReplyAction) => Promise<void>;
     removeQuickReply: (timestamp: string) => Promise<void>;
@@ -247,7 +258,8 @@ export declare const makeUsernameSocket: (config: SocketConfig) => {
     onWhatsApp: (...phoneNumber: string[]) => Promise<{
         jid: string;
         exists: boolean;
-    }[] | undefined>;
+        lid?: string;
+    }[]>;
     fetchAccountReachoutTimelock: () => Promise<import("..").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("..").NewChatMessageCapInfo>;
     offlineResume: {
