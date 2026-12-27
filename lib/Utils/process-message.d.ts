@@ -42,6 +42,11 @@ export declare function decryptPollAddOptionMessage({ encPayload, encIv }: proto
     addonSenderJid: string;
 }): proto.Message;
 export declare function decryptEventResponse({ encPayload, encIv }: proto.Message.IPollEncValue, { eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext): proto.Message.EventResponseMessage;
+export declare function encryptEventResponse({ response, extraGuestCount }: {
+    response: 'going' | 'notGoing' | 'maybe';
+    extraGuestCount?: number;
+}, { eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext): proto.Message.IPollEncValue;
+export declare function buildEventResponseMessage(key: WAMessageKey, response: 'going' | 'notGoing' | 'maybe', messageSecret: Uint8Array, originalSender: string, addonSender: string, extraGuestCount?: number): proto.IMessage;
 declare const processMessage: (message: WAMessage, { shouldProcessHistoryMsg, placeholderResendCache, ev, creds, signalRepository, keyStore, logger, options, getMessage, enqueueHistoryChunk }: ProcessMessageContext) => Promise<void>;
 export default processMessage;
 //# sourceMappingURL=process-message.d.ts.map
