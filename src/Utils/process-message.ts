@@ -1,3 +1,4 @@
+import { learnLIDMappings } from '../Signal/lid-mapping'
 import { Boom } from '@hapi/boom'
 import { randomBytes } from 'crypto'
 import { proto } from '../../WAProto/index.js'
@@ -384,6 +385,68 @@ export function decryptEventResponse(
 	}
 }
 
+export function encryptEventResponse(
+	{ response, extraGuestCount }: { response: 'going' | 'notGoing' | 'maybe'; extraGuestCount?: number },
+	{ eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext
+): proto.Message.IPollEncValue {
+	const responses = {
+		going: proto.Message.EventResponseMessage.EventResponseType.GOING,
+		notGoing: proto.Message.EventResponseMessage.EventResponseType.NOT_GOING,
+		maybe: proto.Message.EventResponseMessage.EventResponseType.MAYBE
+	}
+	if (!Object.prototype.hasOwnProperty.call(responses, response)) {
+		throw new Boom('eventResponse.response must be going, notGoing or maybe', { statusCode: 400 })
+	}
+	if (extraGuestCount !== undefined && (!Number.isInteger(extraGuestCount) || extraGuestCount < 0)) {
+		throw new Boom('eventResponse.extraGuestCount must be a whole number, 0 or more', { statusCode: 400 })
+	}
+	const sign = Buffer.concat([
+		Buffer.from(eventMsgId),
+		Buffer.from(eventCreatorJid),
+		Buffer.from(responderJid),
+		Buffer.from('Event Response'),
+		new Uint8Array([1])
+	])
+	const key0 = hmacSign(eventEncKey, new Uint8Array(32), 'sha256')
+	const encKey = hmacSign(sign, key0, 'sha256')
+	const aad = Buffer.from(`${eventMsgId}\u0000${responderJid}`)
+	const plaintext = proto.Message.EventResponseMessage.encode({
+		response: responses[response],
+		timestampMs: Date.now(),
+		extraGuestCount
+	}).finish()
+	const encIv = randomBytes(12)
+	const encPayload = aesEncryptGCM(plaintext, encKey, encIv, aad)
+	return { encPayload, encIv }
+}
+
+export function buildEventResponseMessage(
+	key: WAMessageKey,
+	response: 'going' | 'notGoing' | 'maybe',
+	messageSecret: Uint8Array,
+	originalSender: string,
+	addonSender: string,
+	extraGuestCount?: number
+): proto.IMessage {
+	if (!key.id) {
+		throw new Boom('eventResponse requires the event message ID', { statusCode: 400 })
+	}
+	return {
+		encEventResponseMessage: {
+			eventCreationMessageKey: key,
+			...encryptEventResponse(
+				{ response, extraGuestCount },
+				{
+					eventCreatorJid: jidNormalizedUser(originalSender),
+					eventMsgId: key.id,
+					eventEncKey: messageSecret,
+					responderJid: jidNormalizedUser(addonSender)
+				}
+			)
+		}
+	}
+}
+
 const processMessage = async (
 	message: WAMessage,
 	{
@@ -478,7 +541,9 @@ const processMessage = async (
 
 				logger?.info(
 					{
-						histNotification,
+						syncType: histNotification.syncType,
+						chunkOrder: histNotification.chunkOrder,
+						progress: histNotification.progress,
 						process,
 						id: message.key.id,
 						isLatest
@@ -503,9 +568,9 @@ const processMessage = async (
 
 						if (data.lidPnMappings?.length) {
 							logger?.debug({ count: data.lidPnMappings.length }, 'processing LID-PN mappings from history sync')
-							await signalRepository.lidMapping
-								.storeLIDPNMappings(data.lidPnMappings)
-								.catch(err => logger?.warn({ err }, 'failed to store LID-PN mappings from history sync'))
+						await learnLIDMappings(signalRepository, data.lidPnMappings, { emit: false }).catch(err =>
+							logger?.warn({ err }, 'failed to store LID-PN mappings from history sync')
+						)
 						}
 
 						await storeTcTokensFromHistorySync(data.chats, signalRepository, keyStore, logger)
@@ -652,12 +717,7 @@ const processMessage = async (
 					pairs.push({ lid: `${lid}@lid`, pn: `${pn}@s.whatsapp.net` })
 				}
 
-				await signalRepository.lidMapping.storeLIDPNMappings(pairs)
-				if (pairs.length) {
-					for (const { pn, lid } of pairs) {
-						await signalRepository.migrateSession(pn, lid)
-					}
-				}
+				await learnLIDMappings(signalRepository, pairs)
 		}
 	} else if (getStickerReaction(message.message)) {
 		const stickerReaction = getStickerReaction(message.message)!

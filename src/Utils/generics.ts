@@ -2,7 +2,7 @@ import { Boom } from '@hapi/boom'
 import { createHash, randomBytes, randomInt } from 'crypto'
 import type Long from 'long'
 import { proto } from '../../WAProto/index.js'
-const baileysVersion = [2, 3000, 1057620564]
+const baileysVersion = [2, 3000, 1060042243]
 import type {
 	BaileysEventEmitter,
 	BaileysEventMap,
@@ -27,16 +27,6 @@ export const BufferJSON = {
 	reviver: (_: any, value: any) => {
 		if (typeof value === 'object' && value !== null && value.type === 'Buffer' && typeof value.data === 'string') {
 			return Buffer.from(value.data, 'base64')
-		}
-
-		if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-			const keys = Object.keys(value)
-			if (keys.length > 0 && keys.every(k => !isNaN(parseInt(k, 10)))) {
-				const values = Object.values(value)
-				if (values.every(v => typeof v === 'number')) {
-					return Buffer.from(values)
-				}
-			}
 		}
 
 		return value

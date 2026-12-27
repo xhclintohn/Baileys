@@ -12,10 +12,42 @@ import type {
 	WAMessageKey
 } from '../Types'
 import { WAMessageStatus } from '../Types'
-import { trimUndefined } from './generics'
+import { getKeyAuthor, toNumber, trimUndefined } from './generics'
 import type { ILogger } from './logger'
-import { updateMessageWithReaction, updateMessageWithReceipt } from './messages'
+import {
+	updateMessageWithEventResponse,
+	updateMessageWithPollUpdate,
+	updateMessageWithReaction,
+	updateMessageWithReceipt
+} from './messages'
 import { isRealMessage, shouldIncrementChatUnread } from './process-message'
+
+const applyMessageUpdate = (target: Partial<WAMessage>, update: Partial<WAMessage>) => {
+	const { pollUpdates, eventResponses, ...rest } = update
+	Object.assign(target, rest)
+	for (const pollUpdate of pollUpdates || []) {
+		updateMessageWithPollUpdate(target, pollUpdate)
+	}
+	for (const eventResponse of eventResponses || []) {
+		updateMessageWithEventResponse(target, eventResponse)
+	}
+}
+
+const mergePendingMessageUpdate = (target: Partial<WAMessage>, update: Partial<WAMessage>) => {
+	const { pollUpdates, ...rest } = update
+	applyMessageUpdate(target, rest)
+	for (const vote of pollUpdates || []) {
+		const voter = getKeyAuthor(vote.pollUpdateMessageKey)
+		const previous = target.pollUpdates?.find(other => getKeyAuthor(other.pollUpdateMessageKey) === voter)
+		if (vote.senderTimestampMs && toNumber(previous?.senderTimestampMs) > toNumber(vote.senderTimestampMs)) {
+			continue
+		}
+		target.pollUpdates = [
+			...(target.pollUpdates || []).filter(other => getKeyAuthor(other.pollUpdateMessageKey) !== voter),
+			vote
+		]
+	}
+}
 
 const BUFFERABLE_EVENT = [
 	'messaging-history.set',
@@ -464,7 +496,7 @@ function append<E extends BufferableEvent>(
 
 				if (data.messageUpdates[key]) {
 					logger.debug('absorbed prior message update in message upsert')
-					Object.assign(message, data.messageUpdates[key].update)
+					applyMessageUpdate(message, data.messageUpdates[key].update)
 					delete data.messageUpdates[key]
 				}
 
@@ -485,13 +517,13 @@ function append<E extends BufferableEvent>(
 				const keyStr = stringifyMessageKey(key)
 				const existing = data.historySets.messages[keyStr] || data.messageUpserts[keyStr]?.message
 				if (existing) {
-					Object.assign(existing, update)
+					applyMessageUpdate(existing, update)
 					if (update.status === WAMessageStatus.READ && !key.fromMe) {
 						decrementChatReadCounterIfMsgDidUnread(existing)
 					}
 				} else {
 					const msgUpdate = data.messageUpdates[keyStr] || { key, update: {} }
-					Object.assign(msgUpdate.update, update)
+					mergePendingMessageUpdate(msgUpdate.update, update)
 					data.messageUpdates[keyStr] = msgUpdate
 				}
 			}
@@ -553,7 +585,7 @@ function append<E extends BufferableEvent>(
 				const id = update.id!
 				const existing = data.groupUpdates[id]
 				data.groupUpdates[id] = existing
-					? { ...existing, author: undefined, authorPn: undefined, authorUsername: undefined, ...update }
+					? { ...existing, ...trimUndefined(update) }
 					: { ...update }
 			}
 

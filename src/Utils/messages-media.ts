@@ -124,8 +124,8 @@ const extractVideoThumb = async (
 	size: { width: number; height: number }
 ) =>
 	new Promise<void>((resolve, reject) => {
-		const cmd = `ffmpeg -ss ${time} -i ${path} -y -vf scale=${size.width}:-1 -vframes 1 -f image2 ${destPath}`
-		exec(cmd, err => {
+		const cmd = `ffmpeg -nostdin -protocol_whitelist file -format_whitelist mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,asf,flv,mpeg,mpegts,mpegvideo,m4v,h264,hevc,ogg,gif,dv,mxf,rm,wtv -ss ${time} -i ${path} -y -vf scale=${size.width}:-1 -vframes 1 -f image2 ${destPath}`
+		exec(cmd, { timeout: 60000, killSignal: 'SIGKILL' }, err => {
 			if (err) {
 				reject(err)
 			} else {
@@ -312,14 +312,20 @@ export async function getAudioWaveform(buffer: Buffer | string | Readable, logge
 		const samples = 64
 		const blockSize = Math.floor(rawData.length / samples)
 		const filteredData: number[] = []
-		for (let i = 0; i < samples; i++) {
-			const blockStart = blockSize * i
-			let sum = 0
-			for (let j = 0; j < blockSize; j++) {
-				sum = sum + Math.abs(rawData[blockStart + j])
+		if (blockSize === 0) {
+			for (let i = 0; i < samples; i++) {
+				filteredData.push(Math.abs(rawData[Math.floor((i * rawData.length) / samples)]))
 			}
+		} else {
+			for (let i = 0; i < samples; i++) {
+				const blockStart = blockSize * i
+				let sum = 0
+				for (let j = 0; j < blockSize; j++) {
+					sum = sum + Math.abs(rawData[blockStart + j])
+				}
 
-			filteredData.push(sum / blockSize)
+				filteredData.push(sum / blockSize)
+			}
 		}
 
 		const multiplier = Math.pow(Math.max(...filteredData), -1)

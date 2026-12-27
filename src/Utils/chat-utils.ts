@@ -20,7 +20,7 @@ import {
 	LabelAssociationType,
 	type MessageLabelAssociation
 } from '../Types/LabelAssociation'
-import { type BinaryNode, getBinaryNodeChild, getBinaryNodeChildren, isJidGroup, jidNormalizedUser } from '../WABinary'
+import { type BinaryNode, getBinaryNodeChild, getBinaryNodeChildren, isHostedLidUser, isHostedPnUser, isJidGroup, isLidUser, isPnUser, jidNormalizedUser } from '../WABinary'
 import { aesDecrypt, aesEncrypt, hmacSign } from './crypto'
 import { toNumber } from './generics'
 import type { ILogger } from './logger'
@@ -323,7 +323,7 @@ export const decodeSyncdMutations = async (
 		}
 
 		const indexStr = Buffer.from(syncAction.index!).toString()
-		onMutation({ syncAction, index: JSON.parse(indexStr) })
+		onMutation({ syncAction, index: JSON.parse(indexStr), operation: operation ?? undefined })
 
 		ltGenerator.mix({
 			indexMac: record.index!.blob!,
@@ -345,7 +345,7 @@ export const decodeSyncdMutations = async (
 		const keys = await fetchAppStateSyncKeyVersions(getAppStateSyncKey, base64Key)
 		if (!keys.length) {
 			throw new Boom(`failed to find key "${base64Key}" to decode mutation`, {
-				data: { isMissingKey: true, msgMutations }
+				data: { isMissingKey: true, missingKeyIds: [base64Key], msgMutations }
 			})
 		}
 
@@ -589,6 +589,11 @@ export const decodePatches = async (
 	return { state: newState, mutationMap }
 }
 
+const getSyncParticipant = (jid: string, key: { fromMe?: boolean | null; participant?: string | null }) => {
+	const isUserChat = isPnUser(jid) || isLidUser(jid) || isHostedPnUser(jid) || isHostedLidUser(jid)
+	return (!isUserChat && !key.fromMe && jidNormalizedUser(key.participant || undefined)) || '0'
+}
+
 export const chatModificationToAppPatch = (mod: ChatModification, jid: string) => {
 	const OP = proto.SyncdMutation.SyncdOperation
 	const getMessageRange = (lastMessages: LastMessageList) => {
@@ -675,7 +680,7 @@ export const chatModificationToAppPatch = (mod: ChatModification, jid: string) =
 					messageTimestamp: timestamp
 				}
 			},
-			index: ['deleteMessageForMe', jid, key.id!, key.fromMe ? '1' : '0', '0'],
+			index: ['deleteMessageForMe', jid, key.id!, key.fromMe ? '1' : '0', getSyncParticipant(jid, key)],
 			type: 'regular_high',
 			apiVersion: 3,
 			operation: OP.SET
@@ -687,7 +692,7 @@ export const chatModificationToAppPatch = (mod: ChatModification, jid: string) =
 					messageRange: getMessageRange(mod.lastMessages)
 				}
 			},
-			index: ['clearChat', jid, mod.deleteStarred === false ? '0' : '1', '0'],
+			index: ['clearChat', jid, mod.keepStarred || mod.deleteStarred === false ? '0' : '1', '0'],
 			type: 'regular_high',
 			apiVersion: 6,
 			operation: OP.SET
@@ -732,8 +737,8 @@ export const chatModificationToAppPatch = (mod: ChatModification, jid: string) =
 					starred: !!mod.star.star
 				}
 			},
-			index: ['star', jid, key.id, key.fromMe ? '1' : '0', '0'],
-			type: 'regular_low',
+			index: ['star', jid, key.id, key.fromMe ? '1' : '0', getSyncParticipant(jid, key)],
+			type: 'regular_high',
 			apiVersion: 2,
 			operation: OP.SET
 		}
@@ -856,6 +861,22 @@ export const chatModificationToAppPatch = (mod: ChatModification, jid: string) =
 	return patch
 }
 
+const SECRET_LOG_KEYS = new Set(['secret', 'secrets', 'rootSecret', 'salt', 'secretCode', 'mediaKey'])
+const sanitizeForLog = (value: unknown): unknown => {
+	if (Array.isArray(value)) {
+		return value.map(sanitizeForLog)
+	}
+	if (value && typeof value === 'object' && !(value instanceof Uint8Array)) {
+		return Object.fromEntries(
+			Object.entries(value as Record<string, unknown>).map(([key, entry]) => [
+				key,
+				SECRET_LOG_KEYS.has(key) && entry ? '[redacted]' : sanitizeForLog(entry)
+			])
+		)
+	}
+	return value
+}
+
 export const processSyncAction = (
 	syncAction: ChatMutation,
 	ev: BaileysEventEmitter,
@@ -866,12 +887,23 @@ export const processSyncAction = (
 	const isInitialSync = !!initialSyncOpts
 	const accountSettings = initialSyncOpts?.accountSettings
 
-	logger?.trace({ syncAction, initialSync: !!initialSyncOpts }, 'processing sync action')
+	const loggableSyncAction = sanitizeForLog(syncAction)
+	logger?.trace({ syncAction: loggableSyncAction, initialSync: !!initialSyncOpts }, 'processing sync action')
 
 	const {
 		syncAction: { value: action },
 		index: [type, id, msgId, fromMe]
 	} = syncAction
+
+	if (syncAction.operation === proto.SyncdMutation.SyncdOperation.REMOVE) {
+		if (type === 'contact' && id) {
+			ev.emit('contacts.update', [{ id, name: undefined, notify: undefined }])
+		} else if (type === 'lid_contact' && id) {
+			ev.emit('contacts.update', [{ id, name: undefined }])
+		}
+
+		return
+	}
 
 	if (action?.muteAction) {
 		ev.emit('chats.update', [
@@ -956,14 +988,18 @@ export const processSyncAction = (
 			ev.emit('chats.delete', [id!])
 		}
 	} else if (action?.clearChatAction || type === 'clearChat') {
-		if (!isInitialSync) {
+		const messageRange = action?.clearChatAction?.messageRange
+		if (!id || !messageRange) {
+			logger?.debug({ id }, 'ignoring malformed chat clear')
+		} else if (!isInitialSync) {
 			ev.emit('chats.update', [
 				{
 					id,
 					messages: [],
-					conditional: getChatUpdateConditional(id!, action?.clearChatAction?.messageRange)
+					conditional: getChatUpdateConditional(id!, messageRange)
 				}
 			])
+			ev.emit('chats.clear', { id, keepStarred: msgId !== '1', messageRange })
 		}
 	} else if (action?.labelEditAction) {
 		const { name, color, deleted, predefinedId, type: listType, isActive, isImmutable, orderIndex } =
@@ -1014,6 +1050,16 @@ export const processSyncAction = (
 		ev.emit('settings.update', { setting: 'statusPrivacy', value: action.statusPrivacy })
 	} else if (action?.lockChatAction) {
 		ev.emit('chats.lock', { id: id!, locked: !!action.lockChatAction.locked })
+	} else if (action?.chatLockSettings) {
+		const { hideLockedChats, secretCode } = action.chatLockSettings
+		if (typeof hideLockedChats === 'boolean') {
+			ev.emit('chats.lock-settings', { hideLockedChats, hasSecretCode: !!secretCode })
+		} else {
+			logger?.debug('ignoring malformed chat lock settings')
+		}
+	} else if (action?.favoritesAction) {
+		const ids = (action.favoritesAction.favorites ?? []).flatMap(favorite => favorite.id || [])
+		ev.emit('favorites.update', { ids })
 	} else if (action?.privacySettingDisableLinkPreviewsAction) {
 		ev.emit('settings.update', {
 			setting: 'disableLinkPreviews',
@@ -1044,7 +1090,7 @@ export const processSyncAction = (
 			value: action.privacySettingChannelsPersonalisedRecommendationAction
 		})
 	} else {
-		logger?.debug({ syncAction, id }, 'unprocessable update')
+		logger?.debug({ syncAction: loggableSyncAction, id }, 'unprocessable update')
 	}
 
 	function getChatUpdateConditional(

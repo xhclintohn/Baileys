@@ -1,6 +1,7 @@
 import { Boom } from '@hapi/boom'
 import { proto } from '../../WAProto/index.js'
 import type { WAMessage, WAMessageKey } from '../Types'
+import { learnLIDMappings, normalizeLIDMapping } from '../Signal/lid-mapping'
 import type { SignalRepositoryWithLIDStore } from '../Types/Signal'
 import {
 	areJidsSameUser,
@@ -31,19 +32,43 @@ const storeMappingFromEnvelope = async (
 	stanza: BinaryNode,
 	sender: string,
 	repository: SignalRepositoryWithLIDStore,
-	decryptionJid: string,
 	logger: ILogger
 ): Promise<void> => {
-	const { senderAlt } = extractAddressingContext(stanza)
+	const { senderAlt, recipientAlt } = extractAddressingContext(stanza)
+	const pairs = []
+	if (senderAlt) {
+		pairs.push({ lid: senderAlt, pn: sender })
+	}
 
-	if (senderAlt && isLidUser(senderAlt) && isPnUser(sender) && decryptionJid === sender) {
-		try {
-			await repository.lidMapping.storeLIDPNMappings([{ lid: senderAlt, pn: sender }])
-			await repository.migrateSession(sender, senderAlt)
-			logger.debug({ sender, senderAlt }, 'Stored LID mapping from envelope')
-		} catch (error) {
-			logger.warn({ sender, senderAlt, error }, 'Failed to store LID mapping')
+	const recipient = stanza.attrs.recipient
+	if (recipient && recipientAlt) {
+		pairs.push({ lid: recipientAlt, pn: recipient })
+	}
+
+	if (pairs.length === 0) {
+		return
+	}
+
+	try {
+		const unknown = []
+		for (const pair of pairs) {
+			const normalized = normalizeLIDMapping(pair)
+			if (!normalized) {
+				continue
+			}
+
+			const knownPn = await repository.lidMapping.getPNForLID(normalized.lid)
+			if (knownPn !== normalized.pn) {
+				unknown.push(normalized)
+			}
 		}
+
+		if (unknown.length > 0) {
+			await learnLIDMappings(repository, unknown)
+			logger.debug({ pairs: unknown }, 'Stored LID mapping from envelope')
+		}
+	} catch (error) {
+		logger.warn({ sender, pairs, error }, 'Failed to store LID mapping')
 	}
 }
 
@@ -93,15 +118,24 @@ export const extractAddressingContext = (stanza: BinaryNode) => {
 	let recipientAlt: string | undefined
 
 	const sender = stanza.attrs.participant || stanza.attrs.from
+	const recipient = stanza.attrs.recipient
 	const addressingMode = stanza.attrs.addressing_mode || (sender?.endsWith('lid') ? 'lid' : 'pn')
+	const recipientIsLid = recipient ? isLidUser(recipient) || isHostedLidUser(recipient) : addressingMode === 'lid'
 
 	if (addressingMode === 'lid') {
-		senderAlt = stanza.attrs.participant_pn || stanza.attrs.sender_pn || stanza.attrs.peer_recipient_pn
-		recipientAlt = stanza.attrs.recipient_pn
+		senderAlt =
+			stanza.attrs.participant_pn || stanza.attrs.sender_pn || (!recipient ? stanza.attrs.peer_recipient_pn : undefined)
 	} else {
-		senderAlt = stanza.attrs.participant_lid || stanza.attrs.sender_lid || stanza.attrs.peer_recipient_lid
-		recipientAlt = stanza.attrs.recipient_lid
+		senderAlt =
+			stanza.attrs.participant_lid ||
+			stanza.attrs.sender_lid ||
+			(!recipient ? stanza.attrs.peer_recipient_lid : undefined)
+	}
 
+	if (recipientIsLid) {
+		recipientAlt = stanza.attrs.peer_recipient_pn || stanza.attrs.recipient_pn
+	} else {
+		recipientAlt = stanza.attrs.peer_recipient_lid || stanza.attrs.recipient_lid
 	}
 
 	return {
@@ -167,8 +201,9 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 
 	const addressingContext = extractAddressingContext(stanza)
 
-	const isMe = (jid: string) => areJidsSameUser(jid, meId)
-	const isMeLid = (jid: string) => areJidsSameUser(jid, meLid)
+	const isLidAddress = (jid: string) => Boolean(isLidUser(jid) || isHostedLidUser(jid))
+	const isMe = (jid: string) => !isLidAddress(jid) && areJidsSameUser(jid, meId)
+	const isMeLid = (jid: string) => isLidAddress(jid) && !!meLid && areJidsSameUser(jid, meLid)
 
 	if (isPnUser(from) || isLidUser(from) || isHostedLidUser(from) || isHostedPnUser(from)) {
 		if (recipient && !isJidMetaAI(recipient)) {
@@ -237,7 +272,12 @@ export function decodeMessageNode(stanza: BinaryNode, meId: string, meLid: strin
 
 	const key: WAMessageKey = {
 		remoteJid: chatId,
-		remoteJidAlt: !isJidGroup(chatId) ? addressingContext.senderAlt : undefined,
+		remoteJidAlt:
+			!isJidGroup(chatId) && !isJidBroadcast(chatId)
+				? fromMe && recipient && chatId === recipient
+					? addressingContext.recipientAlt || addressingContext.senderAlt
+					: addressingContext.senderAlt
+				: undefined,
 		remoteJidUsername:
 			!isJidGroup(chatId) && !isJidBroadcast(chatId)
 				? fromMe
@@ -320,7 +360,7 @@ export const decryptMessageNode = (
 					const decryptionJid = await getDecryptionJid(author, repository)
 
 					if (tag !== 'plaintext') {
-						await storeMappingFromEnvelope(stanza, author, repository, decryptionJid, logger)
+						await storeMappingFromEnvelope(stanza, author, repository, logger)
 					}
 
 					try {
@@ -336,11 +376,27 @@ export const decryptMessageNode = (
 								break
 							case 'pkmsg':
 							case 'msg':
-								msgBuffer = await repository.decryptMessage({
-									jid: decryptionJid,
-									type: e2eType,
-									ciphertext: content
-								})
+								try {
+									msgBuffer = await repository.decryptMessage({
+										jid: decryptionJid,
+										type: e2eType,
+										ciphertext: content
+									})
+								} catch (err: any) {
+									const pn =
+										isSessionRecordError(err) && (isLidUser(decryptionJid) || isHostedLidUser(decryptionJid))
+											? await repository.lidMapping.getPNForLID(decryptionJid).catch(() => undefined)
+											: undefined
+									if (!pn) {
+										throw err
+									}
+									await repository.migrateSession(pn, decryptionJid)
+									msgBuffer = await repository.decryptMessage({
+										jid: decryptionJid,
+										type: e2eType,
+										ciphertext: content
+									})
+								}
 								break
 							case 'plaintext':
 								msgBuffer = content

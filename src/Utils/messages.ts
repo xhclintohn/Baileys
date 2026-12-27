@@ -31,7 +31,7 @@ import type {
 import { WAMessageStatus, WAProto } from '../Types'
 import { isJidGroup, isJidNewsletter, isJidStatusBroadcast, jidNormalizedUser } from '../WABinary'
 import { sha256 } from './crypto'
-import { generateMessageIDV2, getKeyAuthor, unixTimestampSeconds } from './generics'
+import { generateMessageIDV2, getKeyAuthor, toNumber, unixTimestampSeconds } from './generics'
 import type { ILogger } from './logger'
 import {
 	downloadContentFromMessage,
@@ -1232,6 +1232,14 @@ export const updateMessageWithReaction = (msg: Pick<WAMessage, 'reactions'>, rea
 
 export const updateMessageWithPollUpdate = (msg: Pick<WAMessage, 'pollUpdates'>, update: proto.IPollUpdate) => {
 	const authorID = getKeyAuthor(update.pollUpdateMessageKey)
+	const existing = (msg.pollUpdates || []).find(r => getKeyAuthor(r.pollUpdateMessageKey) === authorID)
+	if (
+		existing?.senderTimestampMs != null &&
+		update.senderTimestampMs != null &&
+		toNumber(existing.senderTimestampMs) > toNumber(update.senderTimestampMs)
+	) {
+		return
+	}
 
 	const reactions = (msg.pollUpdates || []).filter(r => getKeyAuthor(r.pollUpdateMessageKey) !== authorID)
 	if (update.vote?.selectedOptions?.length) {
@@ -1266,6 +1274,14 @@ export const updateMessageWithEventResponse = (
 	update: proto.IEventResponse
 ) => {
 	const authorID = getKeyAuthor(update.eventResponseMessageKey)
+	const tsOf = (entry: any) =>
+		entry?.senderTimestampMs ?? entry?.response?.timestampMs ?? entry?.eventResponseMessage?.timestampMs ?? entry?.timestampMs
+	const existing = (msg.eventResponses || []).find(r => getKeyAuthor(r.eventResponseMessageKey) === authorID)
+	const existingTs = tsOf(existing)
+	const incomingTs = tsOf(update)
+	if (existingTs != null && incomingTs != null && toNumber(existingTs) > toNumber(incomingTs)) {
+		return
+	}
 
 	const responses = (msg.eventResponses || []).filter(r => getKeyAuthor(r.eventResponseMessageKey) !== authorID)
 	responses.push(update)
@@ -1289,9 +1305,19 @@ export function getAggregateVotesInPollMessage(
 		message?.pollCreationMessageV5?.options ||
 		message?.pollCreationMessageV6?.options ||
 		[]
+	const pollContentType: unknown =
+		message?.pollCreationMessage?.pollContentType ||
+		message?.pollCreationMessageV2?.pollContentType ||
+		message?.pollCreationMessageV3?.pollContentType ||
+		message?.pollCreationMessageV5?.pollContentType ||
+		message?.pollCreationMessageV6?.pollContentType
+	const hasImages = pollContentType === proto.Message.PollContentType.IMAGE || pollContentType === 'IMAGE'
 	const voteHashMap = opts.reduce(
 		(acc, opt) => {
-			const hash = sha256(Buffer.from(opt.optionName || '')).toString('base64')
+			const hash =
+				hasImages && opt.optionHash
+					? Buffer.from(opt.optionHash, 'hex').toString('base64')
+					: sha256(Buffer.from(opt.optionName || '')).toString('base64')
 			acc[hash] = {
 				name: opt.optionName || '',
 				voters: []
