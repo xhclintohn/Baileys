@@ -4,11 +4,16 @@ import { USyncUser } from '../USyncUser'
 
 export class USyncContactProtocol implements USyncQueryProtocol {
 	name = 'contact'
+	addressingMode?: 'pn' | 'lid'
+
+	constructor(addressingMode?: 'pn' | 'lid') {
+		this.addressingMode = addressingMode
+	}
 
 	getQueryElement(): BinaryNode {
 		return {
 			tag: 'contact',
-			attrs: {}
+			attrs: this.addressingMode === 'lid' ? { addressing_mode: 'lid' } : {}
 		}
 	}
 
