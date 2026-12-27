@@ -413,6 +413,14 @@ export type AnyRegularMessageContent = (
                         pollUpdateMessage: proto.Message.IPollUpdateMessage
           }
         | {
+                        eventResponse: {
+                                key: WAMessageKey
+                                response: 'going' | 'notGoing' | 'maybe'
+                                extraGuestCount?: number
+                                messageSecret?: Uint8Array
+                        }
+          }
+        | {
                         pollAddOptionMessage: proto.Message.IPollAddOptionMessage
           }
         | ({
