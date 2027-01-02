@@ -2,7 +2,6 @@ import NodeCache from '@cacheable/node-cache'
 import { randomBytes, randomUUID } from 'crypto'
 import { unlink } from 'fs/promises'
 import { Boom } from '@hapi/boom'
-import type { LRUCache } from 'lru-cache'
 import { proto } from '../../WAProto/index.js'
 import { DEFAULT_CACHE_TTLS, WA_DEFAULT_EPHEMERAL } from '../Defaults'
 import type {
@@ -21,16 +20,12 @@ import type {
         WAMessage,
         WAMessageKey
 } from '../Types'
-import { DisconnectReason, WAMessageStatus } from '../Types'
-import { messageAssociationTypes } from '../Types/MessageAssociation'
 import {
         aggregateMessageKeysNotFromMe,
         applyBotForwardedWrapper,
         assertMeId,
         assertMediaContent,
         bindWaitForEvent,
-        buildEventResponseMessage,
-        buildPollAddOptionMessage,
         decryptMediaRetryData,
         encodeNewsletterMessage,
         encodeSignedDeviceIdentity,
@@ -46,7 +41,6 @@ import {
         generateWAMessage,
         generateWAMessageContent,
         generateWAMessageFromContent,
-        getContentType,
         getKeyAuthor,
         getStatusCodeForMediaRetry,
         getUrlFromDirectPath,
@@ -56,14 +50,11 @@ import {
         normalizeMessageContent,
         parseAndInjectE2ESessions,
         prepareWAMessageMedia,
-        promiseTimeout,
         sha256,
-        stickerReactionContent,
         unixTimestampSeconds
 } from '../Utils'
 import { getUrlInfo } from '../Utils/link-preview'
 import { makeKeyedMutex, makeMutex } from '../Utils/make-mutex'
-import { isSameNewsletterUpload, newsletterMediaHandles } from '../Utils/newsletter-media'
 import { getMessageReportingToken, shouldIncludeReportingToken } from '../Utils/reporting-utils'
 import {
 	reportAndBlock,
@@ -87,7 +78,6 @@ import {
 } from '../Utils/tc-token-utils'
 import {
         areJidsSameUser,
-        assertNodeErrorFree,
         type BinaryNode,
         type BinaryNodeAttributes,
         type FullJid,
@@ -96,10 +86,8 @@ import {
         isHostedLidUser,
         isHostedPnUser,
         isJidBot,
-        isJidBroadcast,
         isJidGroup,
         isJidMetaAI,
-        isJidNewsletter,
         isLidUser,
         isPnUser,
         jidDecode,
@@ -109,9 +97,7 @@ import {
         PSA_WID,
         S_WHATSAPP_NET
 } from '../WABinary'
-import { learnLIDMappings } from '../Signal/lid-mapping'
 import { USyncQuery, USyncUser } from '../WAUSync'
-import { deviceCacheKey, matchesDeviceRoster } from './device-cache'
 import { type ChannelStatusOptions, sendChannelStatus } from './channelStatus.js'
 import {
 	cancelPaymentRequest,
@@ -122,115 +108,10 @@ import {
 } from './payment.js'
 import { sendStickerPack } from './stickerPack.js'
 import { makeUsernameSocket } from './username'
-import { ToxicHandler, type GroupMusicStatusContent, type GroupStatusOptions, sendGroupMusicStatus, sendGroupStatus, deleteGroupStatus } from './groupStatus.js'
+import { ToxicHandler, type GroupStatusOptions, sendGroupStatus, deleteGroupStatus } from './groupStatus.js'
+import { makeToxicFeatures } from './toxicFeatures.js'
 
-export const PARTICIPANT_ENCRYPTION_BATCH_SIZE = 10
-
-export async function mapInBatches<T, R>(
-        items: readonly T[],
-        worker: (item: T) => Promise<R>,
-        batchSize = PARTICIPANT_ENCRYPTION_BATCH_SIZE
-): Promise<R[]> {
-        const effectiveBatchSize = Number.isFinite(batchSize) ? Math.max(1, Math.floor(batchSize)) : 1
-        const results: R[] = []
-        for (let i = 0; i < items.length; i += effectiveBatchSize) {
-                const batch = items.slice(i, i + effectiveBatchSize)
-                results.push(...(await Promise.all(batch.map(worker))))
-                if (i + effectiveBatchSize < items.length) {
-                        await new Promise(resolve => setImmediate(resolve))
-                }
-        }
-        return results
-}
-
-const NEWSLETTER_MEDIA_TYPES = new Set([
-	'audio',
-	'collection',
-	'document',
-	'gif',
-	'image',
-	'ptt',
-	'ptv',
-	'sticker',
-	'url',
-	'vcard',
-	'video'
-])
-
-const getNewsletterMediaPayload = (message: proto.IMessage) => {
-	const key = getContentType(message)
-	const payload = key && message[key]
-	return payload && typeof payload === 'object' ? payload : undefined
-}
-
-export type PendingNewsletterAck = {
-	mutation: boolean
-	result: Promise<BinaryNode | Boom>
-	finish: (ack?: BinaryNode | Boom) => void
-	cancelExpiry?: () => void
-	/** Callers currently waiting for this ACK. Retention does not end the entry while one is waiting. */
-	waiters?: number
-	/** Retention ran out while someone was waiting; the last waiter to leave ends the entry. */
-	expired?: boolean
-}
-
-export const newsletterAckKey = (jid: string, id: string) => JSON.stringify([jid, id])
-
-export const messageAckKey = (jid: string, id: string) =>
-	newsletterAckKey(isJidNewsletter(jid) ? jid : jidNormalizedUser(jid), id)
-
-const { AssociationType } = proto.MessageAssociation
-
-// The channel delivery schema defines the HD values. WA Web currently publishes this attribute for media polls.
-const newsletterAssociationTypes: Partial<Record<proto.MessageAssociation.AssociationType, string>> = {
-	[AssociationType.MEDIA_POLL]: 'media_poll',
-	[AssociationType.HD_IMAGE_DUAL_UPLOAD]: 'hd_image_dual_upload',
-	[AssociationType.HD_VIDEO_DUAL_UPLOAD]: 'hd_video_dual_upload',
-	[AssociationType.HEVC_VIDEO_DUAL_UPLOAD]: 'hevc_video_dual_upload'
-}
-
-const associateMessage = (
-	message: WAMessage,
-	associationType: number,
-	parentKey: WAMessageKey,
-	isNewsletterMutation: boolean,
-	jid: string
-) => {
-	const edit = message.message?.protocolMessage
-	// Legacy album associations are written on the outer message, including for edits.
-	const attachToEdit =
-		associationType !== AssociationType.MEDIA_ALBUM &&
-		(isNewsletterMutation || (associationType === AssociationType.MEDIA_POLL && !!edit?.editedMessage))
-	const child = attachToEdit ? edit?.editedMessage : message.message
-	if (!child) return
-
-	const { messageContextInfo, ...payload } = child
-	const childContext = {
-		...messageContextInfo,
-		messageAssociation: { associationType, parentMessageKey: parentKey }
-	}
-
-	if (associationType === AssociationType.MEDIA_POLL) {
-		const wrapped = { pollCreationOptionImageMessage: { message: payload }, messageContextInfo: childContext }
-		if (attachToEdit && edit) {
-			edit.editedMessage = wrapped
-		} else {
-			message.message = wrapped
-		}
-	} else if (associationType === AssociationType.HD_IMAGE_DUAL_UPLOAD && !isJidNewsletter(jid)) {
-		// WA Web wraps HD images so clients that do not recognize the association skip the child.
-		message.message = { associatedChildMessage: { message: payload }, messageContextInfo: childContext }
-	} else {
-		child.messageContextInfo = childContext
-	}
-}
-
-export const makeMessagesSocket = (
-	config: SocketConfig,
-	pendingMessageAcks = new Map<string, PendingNewsletterAck>(),
-	newsletterServerIds?: LRUCache<string, string>,
-	sentMessageRecipients?: LRUCache<string, Set<string>>
-) => {
+export const makeMessagesSocket = (config: SocketConfig) => {
         const {
                 logger,
                 linkPreviewImageThumbnailWidth,
@@ -253,8 +134,7 @@ export const makeMessagesSocket = (
                 fetchPrivacySettings,
                 sendNode,
                 groupMetadata,
-                groupToggleEphemeral,
-                registerSocketEndHandler
+                groupToggleEphemeral
         } = sock
 
         const getLIDForPN = signalRepository.lidMapping.getLIDForPN.bind(signalRepository.lidMapping)
@@ -263,7 +143,7 @@ export const makeMessagesSocket = (
 
         const userDevicesCache =
                 config.userDevicesCache ||
-                new NodeCache<FullJid[]>({
+                new NodeCache<JidWithDevice[]>({
                         stdTTL: DEFAULT_CACHE_TTLS.USER_DEVICES,
                         useClones: false
                 })
@@ -332,8 +212,8 @@ export const makeMessagesSocket = (
                         node.attrs.t = unixTimestampSeconds().toString()
                 }
 
-                if (type === 'sender' && (isPnUser(jid) || isLidUser(jid) || isHostedPnUser(jid) || isHostedLidUser(jid))) {
-                        node.attrs.recipient = jidNormalizedUser(jid)
+                if (type === 'sender' && (isPnUser(jid) || isLidUser(jid))) {
+                        node.attrs.recipient = jid
                         node.attrs.to = participant!
                 } else {
                         node.attrs.to = jid
@@ -394,7 +274,7 @@ export const makeMessagesSocket = (
 
                 const toFetch: string[] = []
 
-                const requests = jids
+                const jidsWithUser = jids
                         .map(jid => {
                                 const decoded = jidDecode(jid)
                                 const user = decoded?.user
@@ -415,30 +295,30 @@ export const makeMessagesSocket = (
                                 }
 
                                 jid = jidNormalizedUser(jid)
-                                return decoded ? { jid, key: deviceCacheKey(decoded) } : null
+                                return { jid, user }
                         })
                         .filter(jid => jid !== null)
 
                 let mgetDevices: undefined | Record<string, FullJid[] | undefined>
 
                 if (useCache && userDevicesCache.mget) {
-                        const usersToFetch = requests.map(j => j.key)
+                        const usersToFetch = jidsWithUser.map(j => j?.user).filter(Boolean) as string[]
                         mgetDevices = await userDevicesCache.mget(usersToFetch)
                 }
 
-                for (const { jid, key } of requests) {
+                for (const { jid, user } of jidsWithUser) {
                         if (useCache) {
                                 const devices =
-                                        mgetDevices?.[key] ||
-                                        (userDevicesCache.mget ? undefined : await userDevicesCache.get(key))
-                                if (devices && matchesDeviceRoster(key, devices)) {
+                                        mgetDevices?.[user!] ||
+                                        (userDevicesCache.mget ? undefined : ((await userDevicesCache.get(user!)) as FullJid[]))
+                                if (devices) {
                                         const devicesWithJid = devices.map(d => ({
                                                 ...d,
                                                 jid: jidEncode(d.user, d.server, d.device)
                                         }))
                                         deviceResults.push(...devicesWithJid)
 
-                                        logger.trace({ key }, 'using cache for devices')
+                                        logger.trace({ user }, 'using cache for devices')
                                 } else {
                                         toFetch.push(jid)
                                 }
@@ -451,6 +331,14 @@ export const makeMessagesSocket = (
                         return deviceResults
                 }
 
+                const requestedLidUsers = new Set<string>()
+                for (const jid of toFetch) {
+                        if (isLidUser(jid) || isHostedLidUser(jid)) {
+                                const user = jidDecode(jid)?.user
+                                if (user) requestedLidUsers.add(user)
+                        }
+                }
+
                 const query = new USyncQuery().withContext('message').withDeviceProtocol().withLIDProtocol()
 
                 for (const jid of toFetch) {
@@ -460,29 +348,18 @@ export const makeMessagesSocket = (
                 const result = await sock.executeUSyncQuery(query)
 
                 if (result) {
-                        const lidPairs: Array<{ lid: string; pn: string }> = []
-                        for (const item of result.list) {
-                                const lid = typeof item.lid === 'string' ? item.lid : undefined
-                                if (lid && (isLidUser(lid) || isHostedLidUser(lid)) && (isPnUser(item.id) || isHostedPnUser(item.id))) {
-                                        lidPairs.push({ lid, pn: item.id })
-                                } else if (lid && (isPnUser(lid) || isHostedPnUser(lid)) && (isLidUser(item.id) || isHostedLidUser(item.id))) {
-                                        lidPairs.push({ lid: item.id, pn: lid })
-                                } else if (item.pn && (isPnUser(item.pn) || isHostedPnUser(item.pn)) && (isLidUser(item.id) || isHostedLidUser(item.id))) {
-                                        lidPairs.push({ lid: item.id, pn: item.pn })
-                                }
-                        }
-                        if (lidPairs.length > 0) {
+                        const lidResults = result.list.filter(a => !!a.lid)
+                        if (lidResults.length > 0) {
                                 logger.trace('Storing LID maps from device call')
-                                const learned = await learnLIDMappings(signalRepository, lidPairs)
-                                if (learned.length > 0) {
-                                        try {
-                                                await assertSessions(
-                                                        learned.map(mapping => mapping.lid),
-                                                        true
-                                                )
-                                        } catch (e) {
-                                                logger.warn({ e, count: learned.length }, 'failed to assert sessions for newly mapped LIDs')
+                                await signalRepository.lidMapping.storeLIDPNMappings(lidResults.map(a => ({ lid: a.lid as string, pn: a.id })))
+
+                                try {
+                                        const lids = lidResults.map(a => a.lid as string)
+                                        if (lids.length) {
+                                                await assertSessions(lids, true)
                                         }
+                                } catch (e) {
+                                        logger.warn({ e, count: lidResults.length }, 'failed to assert sessions for newly mapped LIDs')
                                 }
                         }
 
@@ -492,12 +369,36 @@ export const makeMessagesSocket = (
                                 authState.creds.me!.lid!,
                                 ignoreZeroDevices
                         )
-                        const deviceMap: Record<string, FullJid[]> = {}
+                        const deviceMap: { [_: string]: FullJid[] } = {}
 
                         for (const item of extracted) {
-                                const key = deviceCacheKey(item)
-                                ;(deviceMap[key] ??= []).push(item)
-                                deviceResults.push({ ...item, jid: jidEncode(item.user, item.server, item.device) })
+                                deviceMap[item.user] = deviceMap[item.user] || []
+                                deviceMap[item.user]?.push(item)
+                        }
+
+                        for (const [user, userDevices] of Object.entries(deviceMap)) {
+                                const isLidUser = requestedLidUsers.has(user)
+
+                                for (const item of userDevices) {
+                                        const finalJid = isLidUser
+                                                ? jidEncode(user, item.server, item.device)
+                                                : jidEncode(item.user, item.server, item.device)
+
+                                        deviceResults.push({
+                                                ...item,
+                                                jid: finalJid
+                                        })
+
+                                        logger.debug(
+                                                {
+                                                        user: item.user,
+                                                        device: item.device,
+                                                        finalJid,
+                                                        usedLid: isLidUser
+                                                },
+                                                'Processed device with LID priority'
+                                        )
+                                }
                         }
 
                         await devicesMutex.mutex(async () => {
@@ -511,10 +412,9 @@ export const makeMessagesSocket = (
                         })
 
                         const userDeviceUpdates: { [userId: string]: string[] } = {}
-                        for (const [key, devices] of Object.entries(deviceMap)) {
-                                const first = devices[0]
-                                if (first && isPnUser(key)) {
-                                        userDeviceUpdates[first.user] = devices.map(d => String(d.device ?? 0))
+                        for (const [userId, devices] of Object.entries(deviceMap)) {
+                                if (devices && devices.length > 0) {
+                                        userDeviceUpdates[userId] = devices.map(d => d.device?.toString() || '0')
                                 }
                         }
 
@@ -758,16 +658,12 @@ export const makeMessagesSocket = (
                 }
 
                 const meJid = jidNormalizedUser(authState.creds.me.id)
-                const isHistorySync =
-                        protocolMessage?.peerDataOperationRequestMessage?.peerDataOperationRequestType ===
-                        proto.Message.PeerDataOperationRequestType.HISTORY_SYNC_ON_DEMAND
 
                 const msgId = await relayMessage(meJid, { protocolMessage }, {
                         additionalAttributes: {
                                 category: 'peer',
 
-                                push_priority: 'high_force',
-                                ...(isHistorySync ? { privacy_sensitive: '1' } : {})
+                                push_priority: 'high_force'
                         },
                         additionalNodes: [
                                 {
@@ -806,8 +702,6 @@ export const makeMessagesSocket = (
         }
 
 
-        ;(sock as any).requestMissingAppStateKeys = requestAppStateSyncKey
-
         const createParticipantNodes = async (
                 recipientJids: string[],
                 message: proto.IMessage,
@@ -828,7 +722,8 @@ export const makeMessagesSocket = (
                 const meLid = authState.creds.me?.lid
                 const meLidUser = meLid ? jidDecode(meLid)?.user : null
 
-                const encryptForRecipient = async ({ recipientJid: jid, message: patchedMessage }: any) => {
+                const encryptionPromises = (patchedMessages as any).map(
+                        async ({ recipientJid: jid, message: patchedMessage }: any) => {
                                 try {
                                         if (!jid) return null
 
@@ -876,11 +771,10 @@ export const makeMessagesSocket = (
                                         logger.error({ jid, err }, 'Failed to encrypt for recipient')
                                         return null
                                 }
-                }
+                        }
+                )
 
-                const nodes = (await mapInBatches(patchedMessages as any, encryptForRecipient)).filter(
-                        node => node !== null
-                ) as BinaryNode[]
+                const nodes = (await Promise.all(encryptionPromises)).filter(node => node !== null) as BinaryNode[]
 
                 if (recipientJids.length > 0 && nodes.length === 0) {
                         throw new Boom('All encryptions failed', { statusCode: 500 })
@@ -900,13 +794,10 @@ export const makeMessagesSocket = (
                         useUserDevicesCache,
                         useCachedGroupMetadata,
                         statusJidList,
-                        newsletterSubscriberOnly,
-                        newsletterMutation,
-                        newsletterMessage,
                         isSecret,
                         protected: protectedSend,
                         me: meOnly
-                }: MessageRelayOptions & { newsletterMutation?: 'edit' | 'revoke'; newsletterMessage?: WAMessage }
+                }: MessageRelayOptions
         ) => {
                 const meId = authState.creds.me!.id
                 const meLid = authState.creds.me?.lid
@@ -966,125 +857,32 @@ export const makeMessagesSocket = (
                 }
 
                 await authState.keys.transaction(async () => {
-                        const associationType = message.messageContextInfo?.messageAssociation?.associationType
-
-                        const trackParentAck = !isRetryResend && !additionalAttributes?.edit && !newsletterMutation
-
                         const mediaType = getMediaType(normalizeMessageContent(message) || message)
                         if (mediaType) {
                                 extraAttrs['mediatype'] = mediaType
                         }
 
                         if (isNewsletter) {
-                                const originalPayload = getNewsletterMediaPayload(normalizeMessageContent(message) ?? message)
-
-                                const patched =
-                                        newsletterMutation === 'revoke'
-                                                ? {}
-                                                : ((patchMessageBeforeSending ? await patchMessageBeforeSending(message, []) : message) as proto.IMessage)
-
-                                const normalizedMessage = normalizeMessageContent(patched) ?? patched
-
-                                const mediaType =
-                                        newsletterMutation === 'edit' && normalizedMessage.extendedTextMessage?.matchedText?.trim()
-                                                ? 'url'
-                                                : normalizedMessage.ptvMessage
-                                                        ? 'ptv'
-                                                        : getMediaType(normalizedMessage)
-
-                                const isMedia = NEWSLETTER_MEDIA_TYPES.has(mediaType)
-
-                                const pollCreation =
-                                        normalizedMessage.pollCreationMessage ??
-                                        normalizedMessage.pollCreationMessageV2 ??
-                                        normalizedMessage.pollCreationMessageV3 ??
-                                        normalizedMessage.pollCreationMessageV5
-
-                                const isPollResult = !!(
-                                        normalizedMessage.pollResultSnapshotMessage || normalizedMessage.pollResultSnapshotMessageV3
-                                )
-
-                                const type = isMedia
-                                        ? 'media'
-                                        : newsletterMutation
-                                                ? 'text'
-                                                : pollCreation || isPollResult
-                                                        ? 'poll'
-                                                        : getMessageType(patched)
-
-                                // A hook can clone a media payload or replace its upload in place,
-                                // so the handle is used only while the sent payload still points at its upload.
-
-                                const payload = getNewsletterMediaPayload(normalizedMessage)
-
-                                const entry =
-                                        (payload && newsletterMediaHandles.get(payload)) ||
-                                        (originalPayload && newsletterMediaHandles.get(originalPayload))
-
-                                const handle = entry && payload && isSameNewsletterUpload(entry, payload) ? entry.handle : undefined
-
-                                // WA Web merges every meta attribute into one <meta> child.
-                                const meta: BinaryNodeAttributes = {}
-
-                                if (!newsletterMutation && pollCreation) {
-                                        meta.polltype = 'creation'
-
-                                        meta.contenttype = pollCreation.pollContentType === proto.Message.PollContentType.IMAGE ? 'image' : 'text'
-                                } else if (!newsletterMutation && isPollResult) {
-                                        meta.polltype = 'result_snapshot'
-                                }
-
-                                const associationType = patched.messageContextInfo?.messageAssociation?.associationType
-                                const wireAssociation =
-                                        typeof associationType === 'number' ? newsletterAssociationTypes[associationType] : undefined
-                                if (!newsletterMutation && isMedia && wireAssociation) {
-                                        meta.message_association_type = wireAssociation
-                                }
-
-                                if (newsletterSubscriberOnly === true && (type === 'text' || isMedia || pollCreation || isPollResult)) {
-                                        meta.is_wamo_sub = 'true'
-                                }
-
-                                if (Object.keys(meta).length) {
-                                        binaryNodeContent.push({ tag: 'meta', attrs: meta })
-                                }
-
+                                const patched = patchMessageBeforeSending ? await patchMessageBeforeSending(message, []) : message
+                                const bytes = encodeNewsletterMessage(patched as proto.IMessage)
                                 binaryNodeContent.push({
                                         tag: 'plaintext',
-                                        attrs: isMedia ? { mediatype: mediaType } : {},
-                                        ...(newsletterMutation === 'revoke' ? {} : { content: encodeNewsletterMessage(patched) })
+                                        attrs: {},
+                                        content: bytes
                                 })
-
                                 const stanza: BinaryNode = {
                                         tag: 'message',
                                         attrs: {
                                                 to: jid,
                                                 id: msgId,
-
-                                                type,
-
-                                                ...(!newsletterMutation && isMedia && handle ? { media_id: handle } : {}),
-
-                                                ...(newsletterMutation ? { edit: newsletterMutation === 'edit' ? '3' : '8' } : {}),
-
+                                                type: getMessageType(message),
                                                 ...(additionalAttributes || {})
                                         },
                                         content: binaryNodeContent
                                 }
-
                                 logger.debug({ msgId }, `sending newsletter message to ${jid}`)
-                                const serverId = await sendWithAckTracking(stanza, !!newsletterMutation, trackParentAck)
-
-                                if (serverId && newsletterMessage) {
-                                        newsletterMessage.key.server_id = serverId
-                                        newsletterMessage.status = WAMessageStatus.SERVER_ACK
-                                }
-
+                                await sendNode(stanza)
                                 return
-                        }
-
-                        if (associationType === AssociationType.HD_IMAGE_DUAL_UPLOAD) {
-                                binaryNodeContent.push({ tag: 'meta', attrs: { message_association_type: 'hd_image_dual_upload' } })
                         }
 
                         if (
@@ -1127,55 +925,11 @@ export const makeMessagesSocket = (
                                 }
 
                                 if (isStatus && statusJidList) {
-                                        const rxParticipant = normalizeMessageContent(message)?.reactionMessage?.key?.participant || ''
-                                        if (rxParticipant.endsWith('@lid')) {
-                                                const lidOnly = statusJidList.filter(j => typeof j === 'string' && j.endsWith('@lid'))
-                                                participantsList.push(...(lidOnly.length ? lidOnly : statusJidList))
-                                        } else if (rxParticipant.endsWith('@s.whatsapp.net')) {
-                                                const pnOnly = statusJidList.filter(j => typeof j === 'string' && j.endsWith('@s.whatsapp.net'))
-                                                participantsList.push(...(pnOnly.length ? pnOnly : statusJidList))
-                                        } else {
-                                                participantsList.push(...statusJidList)
-                                        }
-                                }
-
-                                if (sentMessageRecipients && !participant && (isGroup || isStatus)) {
-                                        const recipients = new Set<string>()
-                                        const addRecipient = (jid: string | undefined | null) => {
-                                                if (jid) {
-                                                        recipients.add(jidNormalizedUser(jid))
-                                                }
-                                        }
-                                        for (const p of groupData?.participants || []) {
-                                                addRecipient(p.id)
-                                                addRecipient((p as any).lid)
-                                                addRecipient((p as any).phoneNumber)
-                                        }
-                                        for (const jid of statusJidList || []) {
-                                                addRecipient(jid)
-                                        }
-                                        for (const jid of participantsList) {
-                                                addRecipient(jid)
-                                        }
-                                        if (recipients.size) {
-                                                sentMessageRecipients.set(`${destinationJid}\u0000${msgId}`, recipients)
-                                        }
+                                        participantsList.push(...statusJidList)
                                 }
 
                                 const additionalDevices = await getUSyncDevices(participantsList, !!useUserDevicesCache, false)
-                                const senderDevice = jidDecode(meId)!.device ?? 0
-                                const meLidUser = meLid ? jidDecode(meLid)?.user : undefined
-                                const mePnUser = jidDecode(meId)?.user
-                                for (const device of additionalDevices) {
-                                        const decodedDevice = jidDecode(device.jid)
-                                        const lidDomain =
-                                                decodedDevice?.server === 'lid' || decodedDevice?.server === 'hosted.lid'
-                                        const ownUser = lidDomain ? meLidUser : mePnUser
-                                        const isOwn = !!ownUser && decodedDevice?.user === ownUser
-                                        if ((device.device ?? 0) !== senderDevice || !isOwn) {
-                                                devices.push(device)
-                                        }
-                                }
+                                devices.push(...additionalDevices)
 
                                 if (isGroup) {
                                         additionalAttributes = {
@@ -1191,8 +945,7 @@ export const makeMessagesSocket = (
 
                                 const bytes = encodeWAMessage(patched)
                                 reportingMessage = patched
-                                const inferredStatusMode = isStatus && participantsList.length > 0 && participantsList.every(p => typeof p === 'string' && p.endsWith('@s.whatsapp.net')) ? 'pn' : 'lid'
-                                const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || inferredStatusMode
+                                const groupAddressingMode = additionalAttributes?.['addressing_mode'] || groupData?.addressingMode || 'lid'
                                 const groupSenderIdentity = groupAddressingMode === 'lid' && meLid ? meLid : meId
 
                                 const { ciphertext, senderKeyDistributionMessage } = await signalRepository.encryptGroupMessage({
@@ -1340,37 +1093,9 @@ export const makeMessagesSocket = (
                                         { nodes: meNodes, shouldIncludeDeviceIdentity: s1 },
                                         { nodes: otherNodes, shouldIncludeDeviceIdentity: s2 }
                                 ] = await Promise.all([
-                                        createParticipantNodes(
-                                                meRecipients,
-                                                additionalAttributes?.['category'] === 'peer' ? message : meMsg || message,
-                                                extraAttrs
-                                        ),
+                                        createParticipantNodes(meRecipients, meMsg || message, extraAttrs),
                                         createParticipantNodes(otherRecipients, message, extraAttrs, meMsg)
                                 ])
-
-                                if (
-                                        isLid &&
-                                        user !== mePnUser &&
-                                        user !== meLidUser &&
-                                        !isRetryResend &&
-                                        !isSecret &&
-                                        !protectedSend &&
-                                        !meOnly &&
-                                        additionalAttributes?.['category'] !== 'peer'
-                                ) {
-                                        const targetEncrypted = otherNodes.some(
-                                                node =>
-                                                        jidDecode(node.attrs?.jid || '')?.user === user &&
-                                                        Array.isArray(node.content) &&
-                                                        node.content.some(
-                                                                child => child.tag === 'enc' && child.content instanceof Uint8Array && child.content.length > 0
-                                                        )
-                                        )
-                                        if (!targetEncrypted) {
-                                                throw new Boom('LID recipient has no encrypted destination device', { statusCode: 422 })
-                                        }
-                                }
-
                                 participants.push(...meNodes)
                                 participants.push(...otherNodes)
 
@@ -1455,43 +1180,12 @@ export const makeMessagesSocket = (
                                 }
                         }
 
-                        const peerRecipientAttrs: BinaryNodeAttributes = {}
-                        const isPeerCategory = additionalAttributes?.['category'] === 'peer'
-                        if (
-                                !isGroupOrStatus &&
-                                !isNewsletter &&
-                                !isPeerCategory &&
-                                !isJidBroadcast(destinationJid) &&
-                                (isPnUser(destinationJid) || isLidUser(destinationJid) || isHostedPnUser(destinationJid) || isHostedLidUser(destinationJid)) &&
-                                !additionalAttributes?.['peer_recipient_pn'] &&
-                                !additionalAttributes?.['peer_recipient_lid']
-                        ) {
-                                if (isLidUser(destinationJid) || isHostedLidUser(destinationJid)) {
-                                        const peerPn = await signalRepository.lidMapping
-                                                .getPNForLID(destinationJid)
-                                                .catch(() => null)
-                                        const normalizedPeerPn = peerPn ? jidNormalizedUser(peerPn) : undefined
-                                        if (normalizedPeerPn && (isPnUser(normalizedPeerPn) || isHostedPnUser(normalizedPeerPn))) {
-                                                peerRecipientAttrs.peer_recipient_pn = normalizedPeerPn
-                                        }
-                                } else {
-                                        const peerLid = await signalRepository.lidMapping
-                                                .getLIDForPN(jidNormalizedUser(destinationJid), { useUSync: false })
-                                                .catch(() => null)
-                                        const normalizedPeerLid = peerLid ? jidNormalizedUser(peerLid) : undefined
-                                        if (normalizedPeerLid && (isLidUser(normalizedPeerLid) || isHostedLidUser(normalizedPeerLid))) {
-                                                peerRecipientAttrs.peer_recipient_lid = normalizedPeerLid
-                                        }
-                                }
-                        }
-
                         const stanza: BinaryNode = {
                                 tag: 'message',
                                 attrs: {
                                         id: msgId,
                                         to: destinationJid,
                                         type: getMessageType(message),
-                                        ...peerRecipientAttrs,
                                         ...(additionalAttributes || {})
                                 },
                                 content: binaryNodeContent
@@ -1590,32 +1284,9 @@ export const makeMessagesSocket = (
                                 ;(stanza.content as BinaryNode[]).push(...additionalNodes)
                         }
 
-                        const normalizedForMeta = normalizeMessageContent(message)
-                        const hasMetaNode = (stanza.content as BinaryNode[]).some(node => node.tag === 'meta')
-                        if (!hasMetaNode && normalizedForMeta?.eventInviteMessage) {
-                                ;(stanza.content as BinaryNode[]).push({
-                                        tag: 'meta',
-                                        attrs: { context_source: 'event_invitation' }
-                                })
-                        } else if (!hasMetaNode && normalizedForMeta?.encEventResponseMessage) {
-                                ;(stanza.content as BinaryNode[]).push({
-                                        tag: 'meta',
-                                        attrs: { event_type: 'response' }
-                                })
-                        } else if (!hasMetaNode && normalizedForMeta?.pollUpdateMessage?.vote) {
-                                ;(stanza.content as BinaryNode[]).push({
-                                        tag: 'meta',
-                                        attrs: { polltype: 'vote', content_type: 'add_on' }
-                                })
-                        }
-
                         logger.debug({ msgId }, `sending message to ${participants.length} devices`)
 
-                        if (trackParentAck) {
-                                await sendWithAckTracking(stanza, false, true)
-                        } else {
-                                await sendNode(stanza)
-                        }
+                        await sendNode(stanza)
 
                         const isProtocolMsg = !!normalizeMessageContent(message)?.protocolMessage
                         const isBotOrPSA = destinationJid === PSA_WID || isJidBot(destinationJid) || isJidMetaAI(destinationJid)
@@ -1671,7 +1342,6 @@ export const makeMessagesSocket = (
 
         const getButtonType = (msg: proto.IMessage | null | undefined): string | null => {
                 if (!msg) return null
-                if (msg.listMessage) return 'list'
                 if (msg.interactiveMessage?.nativeFlowMessage?.buttons?.[0]?.name === 'review_and_pay') return 'review_and_pay'
                 if (msg.interactiveMessage?.nativeFlowMessage?.buttons?.[0]?.name === 'review_order') return 'review_order'
                 if (msg.interactiveMessage?.nativeFlowMessage?.buttons?.[0]?.name === 'payment_info') return 'payment_info'
@@ -1699,9 +1369,7 @@ export const makeMessagesSocket = (
                         wa_pay_detail: 'wa_payment_transaction_details',
                         send_location: 'send_location'
                 }
-                if (name === 'list') {
-                        return [{ tag: 'biz', attrs: {}, content: [{ tag: 'list', attrs: { type: 'product_list', v: '2' } }] }]
-                } else if (orderResponseName[name]) {
+                if (orderResponseName[name]) {
                         return [{ tag: 'biz', attrs: { native_flow_name: orderResponseName[name] }, content: [] }]
                 } else if (flowName[name] || name === 'interactive' || name === 'buttons') {
                         return [{
@@ -1724,151 +1392,6 @@ export const makeMessagesSocket = (
                 }]
         }
 
-        const ackTimeout = config.defaultQueryTimeoutMs
-
-        const ackRetention = 2 * (ackTimeout || 60_000)
-
-        const waitForAck = async (entry: PendingNewsletterAck) => {
-                if (!ackTimeout) {
-                        entry.cancelExpiry?.()
-                }
-
-                entry.waiters = (entry.waiters ?? 0) + 1
-
-                let ack: BinaryNode | Boom
-
-                try {
-                        ack = await promiseTimeout<BinaryNode | Boom>(ackTimeout, resolve => {
-                                void entry.result.then(resolve)
-                        })
-                } finally {
-                        entry.waiters--
-
-                        if (!entry.waiters && entry.expired) {
-                                entry.finish()
-                        }
-                }
-
-                if (ack instanceof Boom) {
-                        throw ack
-                }
-
-                assertNodeErrorFree(ack)
-
-                if (ack.attrs.error) {
-                        throw new Boom('Server rejected the message', { statusCode: Number(ack.attrs.error) || 502 })
-                }
-        }
-
-        const sendWithAckTracking = async (stanza: BinaryNode, mutation: boolean, trackParentAck: boolean) => {
-                // Both channels and caller-supplied message IDs can reuse an ID across destinations.
-                const jid = stanza.attrs.to!
-
-                const key = messageAckKey(jid, stanza.attrs.id!)
-
-                const isNewsletter = isJidNewsletter(jid)
-
-                const pending = pendingMessageAcks.get(key)
-
-                if (mutation && pending && !pending.mutation) {
-                        await waitForAck(pending)
-                }
-
-                if (pendingMessageAcks.has(key)) {
-                        if (!isNewsletter) {
-                                await sendNode(stanza)
-                                return
-                        }
-
-                        throw new Boom('A channel operation is already awaiting acknowledgement for this message', { statusCode: 409 })
-                }
-
-                if (isNewsletter && !mutation) {
-                        newsletterServerIds?.delete(key)
-                }
-
-                let response: BinaryNode | Boom | undefined
-
-                let settled = false
-
-                let finish!: PendingNewsletterAck['finish']
-
-                const result = new Promise<BinaryNode | Boom>(resolve => {
-                        finish = ack => {
-                                if (settled) return
-
-                                settled = true
-
-                                response = ack
-
-                                clearTimeout(expiry)
-
-                                if (pendingMessageAcks.get(key) === entry) {
-                                        pendingMessageAcks.delete(key)
-                                }
-
-                                resolve(
-                                        ack ??
-                                                new Boom(
-                                                        isNewsletter
-                                                                ? 'Timed out waiting for a channel acknowledgement'
-                                                                : 'Timed out waiting for a message acknowledgement',
-                                                        {
-                                                                statusCode: DisconnectReason.timedOut
-                                                        }
-                                                )
-                                )
-                        }
-                })
-
-                // A child may still be waiting when query timeouts are disabled.
-                // A child that is still waiting keeps the entry until its own deadline.
-                const expire = () => {
-                        if (entry.waiters) {
-                                entry.expired = true
-                        } else {
-                                finish()
-                        }
-                }
-
-                const expiry = trackParentAck && !ackTimeout ? undefined : setTimeout(expire, ackRetention)
-
-                expiry?.unref()
-
-                const entry: PendingNewsletterAck = { mutation, result, finish, cancelExpiry: () => clearTimeout(expiry) }
-
-                pendingMessageAcks.set(key, entry)
-
-                try {
-                        const sending = sendNode(stanza)
-
-                        await (mutation ? Promise.all([sending, waitForAck(entry)]) : sending)
-                } catch (err) {
-                        const retainMutation = mutation && err instanceof Boom && err.output.statusCode === DisconnectReason.timedOut
-
-                        if (!retainMutation && pendingMessageAcks.get(key) === entry) {
-                                finish()
-                        }
-
-                        throw err
-                }
-
-                // Use only the ACK captured by this send, even if the same ID has since been reused.
-                if (response && !(response instanceof Boom) && !response.attrs.error && !getBinaryNodeChild(response, 'error')) {
-                        return response.attrs.server_id
-                }
-        }
-
-        const clearMessageAcks = () => {
-                const error = new Boom('Connection Closed', { statusCode: DisconnectReason.connectionClosed })
-
-                for (const pending of pendingMessageAcks.values()) {
-                        pending.finish(error)
-                }
-        }
-
-        registerSocketEndHandler(clearMessageAcks)
-
         const getMessageType = (message: proto.IMessage) => {
                 const normalizedMessage = normalizeMessageContent(message)
                 if (!normalizedMessage) return 'text'
@@ -1881,16 +1404,12 @@ export const makeMessagesSocket = (
                         normalizedMessage.pollCreationMessage ||
                         normalizedMessage.pollCreationMessageV2 ||
                         normalizedMessage.pollCreationMessageV3 ||
-                        normalizedMessage.pollCreationMessageV5 ||
-                        normalizedMessage.pollResultSnapshotMessage ||
-                        normalizedMessage.pollResultSnapshotMessageV3 ||
-                        normalizedMessage.pollUpdateMessage ||
-                        Number(normalizedMessage.secretEncryptedMessage?.secretEncType) === 5
+                        normalizedMessage.pollUpdateMessage
                 ) {
                         return 'poll'
                 }
 
-                if (normalizedMessage.eventMessage || normalizedMessage.encEventResponseMessage) {
+                if (normalizedMessage.eventMessage) {
                         return 'event'
                 }
 
@@ -1902,9 +1421,7 @@ export const makeMessagesSocket = (
         }
 
         const getMediaType = (message: proto.IMessage) => {
-                if (message.albumMessage) {
-                        return 'collection'
-                } else if (message.imageMessage) {
+                if (message.imageMessage) {
                         return 'image'
                 } else if (message.videoMessage) {
                         return message.videoMessage.gifPlayback ? 'gif' : 'video'
@@ -1916,16 +1433,6 @@ export const makeMessagesSocket = (
                         return 'document'
                 } else if (message.contactsArrayMessage) {
                         return 'contact_array'
-                } else if (message.locationMessage) {
-                        return 'location'
-                } else if (message.ptvMessage) {
-                        return 'ptv'
-                } else if (message.eventInviteMessage) {
-                        return 'event_invite'
-                } else if (message.stickerPackMessage) {
-                        return 'sticker_pack'
-                } else if (message.messageHistoryBundle) {
-                        return 'group_history'
                 } else if (message.liveLocationMessage) {
                         return 'livelocation'
                 } else if (message.stickerMessage) {
@@ -2578,129 +2085,12 @@ export const makeMessagesSocket = (
 		return fullMsg
 	}
 
-	const buildPollAddOptionContent = async (
-		jid: string,
-		key: WAMessageKey,
-		optionName: string,
-		messageSecret?: Uint8Array
-	) => {
-		if (!isJidGroup(jid)) {
-			throw new Boom('Poll add-option is only supported in groups', { statusCode: 400 })
-		}
-
-		if (!key?.id || !optionName || optionName.length > 255) {
-			throw new Boom('Poll add-option requires the poll message key and an option name up to 255 characters', {
-				statusCode: 400
-			})
-		}
-
-		if (messageSecret && messageSecret.length !== 32) {
-			throw new Boom('poll add-option messageSecret must be 32 bytes', { statusCode: 400 })
-		}
-
-		const stored = await config.getMessage(key).catch(() => undefined)
-		const storedPoll =
-			stored?.pollCreationMessage ||
-			stored?.pollCreationMessageV2 ||
-			stored?.pollCreationMessageV3 ||
-			stored?.pollCreationMessageV5 ||
-			stored?.pollCreationMessageV6
-		if (storedPoll && !storedPoll.allowAddOption && !key.fromMe) {
-			throw new Boom('Poll was not created with allowAddOption, added options will not show', { statusCode: 400 })
-		}
-
-		let secret = messageSecret
-		if (!secret) {
-			const storedSecret = stored?.messageContextInfo?.messageSecret
-			secret = storedSecret?.length === 32 ? storedSecret : undefined
-		}
-
-		if (!secret) {
-			throw new Boom('Poll message secret not found; pass messageSecret', { statusCode: 400 })
-		}
-
-		const me = authState.creds.me
-		const addonSender = me?.lid || me?.id
-		if (!addonSender) {
-			throw new Boom('Not authenticated', { statusCode: 401 })
-		}
-
-		const forms = key.fromMe
-			? [addonSender]
-			: [key.participant, key.participantAlt, key.remoteJid, key.remoteJidAlt].filter(Boolean)
-		let originalSender = forms.find(form => isLidUser(form!)) ?? forms[0]
-		if (!originalSender || originalSender.endsWith('@g.us')) {
-			throw new Boom('Poll add-option requires the poll creator in the message key', { statusCode: 400 })
-		}
-
-		if (isPnUser(originalSender)) {
-			originalSender = (await getLIDForPN(originalSender).catch(() => null)) ?? originalSender
-		}
-
-		return buildPollAddOptionMessage(key, optionName, secret, originalSender, addonSender)
-	}
-
-	const buildEventResponseContent = async (
-		key: WAMessageKey,
-		response: 'going' | 'notGoing' | 'maybe',
-		extraGuestCount?: number,
-		messageSecret?: Uint8Array
-	) => {
-		if (!key?.id) {
-			throw new Boom('eventResponse requires the event message key', { statusCode: 400 })
-		}
-		let secret = messageSecret
-		if (!secret) {
-			const stored = await config.getMessage(key).catch(() => undefined)
-			secret = stored?.messageContextInfo?.messageSecret ?? undefined
-		}
-		if (!secret) {
-			throw new Boom('Event message secret not found; pass messageSecret', { statusCode: 400 })
-		}
-		const me = authState.creds.me
-		const forms = key.fromMe
-			? [me?.lid || me?.id]
-			: [key.participant, key.participantAlt, key.remoteJid, key.remoteJidAlt].filter(Boolean)
-		const originalSender = forms.find(form => isLidUser(form!)) ?? forms[0]
-		if (!originalSender || originalSender.endsWith('@g.us')) {
-			throw new Boom('eventResponse requires the event creator in the message key', { statusCode: 400 })
-		}
-		const addonSender = originalSender.endsWith('@lid') && me?.lid ? me.lid : assertMeId(authState.creds)
-		return buildEventResponseMessage(key, response, secret, originalSender, addonSender, extraGuestCount)
-	}
-
-	const sendEventResponse = async (
-		jid: string,
-		key: WAMessageKey,
-		response: 'going' | 'notGoing' | 'maybe',
-		options: { extraGuestCount?: number; messageSecret?: Uint8Array } = {}
-	) => {
-		const content = await buildEventResponseContent(key, response, options.extraGuestCount, options.messageSecret)
-		const fullMsg = await generateWAMessage(jid, content as any, {
-			logger,
-			userJid: authState.creds.me!.id,
-			upload: waUploadToServer,
-			messageId: generateMessageIDV2(sock.user?.id)
-		})
-		await relayMessage(jid, fullMsg.message!, {
-			messageId: fullMsg.key.id!,
-			additionalNodes: [{ tag: 'meta', attrs: { event_type: 'response' } }]
-		})
-		if (config.emitOwnEvents) {
-			process.nextTick(async () => {
-				await messageMutex.mutex(() => upsertMessage(fullMsg, 'append'))
-			})
-		}
-		return fullMsg
-	}
-
         return {
                 ...sock,
                 issuePrivacyTokens,
                 assertSessions,
                 relayMessage,
                 sendPollVote,
-                sendEventResponse,
                 pinMessage,
                 unpinMessage,
                 sendReceipt,
@@ -2728,28 +2118,6 @@ export const makeMessagesSocket = (
                 },
                 sendGroupStatus: (jid: string, content: AnyMessageContent, options: GroupStatusOptions = {}) =>
                         sendGroupStatus(
-                                jid,
-                                content,
-                                {
-                                        relayMessage,
-                                        waUploadToServer,
-                                        userJid: authState.creds.me?.id,
-                                        userLid: authState.creds.me?.lid,
-                                        getUrlInfo: text =>
-                                                getUrlInfo(text, {
-                                                        thumbnailWidth: linkPreviewImageThumbnailWidth,
-                                                        fetchOpts: {
-                                                                timeout: 3_000,
-                                                                ...(httpRequestOptions || {})
-                                                        },
-                                                        logger,
-                                                        uploadImage: generateHighQualityLinkPreview ? waUploadToServer : undefined
-                                                })
-                                },
-                                options
-                        ),
-                sendGroupMusicStatus: (jid: string, content: GroupMusicStatusContent, options: GroupStatusOptions = {}) =>
-                        sendGroupMusicStatus(
                                 jid,
                                 content,
                                 {
@@ -2886,18 +2254,6 @@ export const makeMessagesSocket = (
                                 await groupToggleEphemeral(jid, value)
                         } else {
                                 const { quoted } = options as any
-                                const stickerReaction =
-                                        'reactSticker' in content && content.reactSticker
-                                                ? content.reactSticker
-                                                : 'stickerReact' in content && content.stickerReact
-                                                  ? content.stickerReact
-                                                  : undefined
-                                if (stickerReaction) {
-                                        delete (content as any).reactSticker
-                                        delete (content as any).stickerReact
-                                        Object.assign(content, stickerReactionContent(stickerReaction))
-                                }
-
                                 const toxicType = toxicHandler.detectType(content as any)
                                 if (toxicType) {
                                         switch (toxicType) {
@@ -2936,132 +2292,10 @@ export const makeMessagesSocket = (
                                         }
                                 }
 
-                                const isDeleteMsg = 'delete' in content && !!content.delete
-                                const isEditMsg = 'edit' in content && !!content.edit
-
-                                const association = 'association' in content ? content.association : undefined
-
-                                const albumParentKey = 'albumParentKey' in content ? content.albumParentKey : undefined
-
-                                if (association && albumParentKey) {
-                                        throw new Boom('Use either association or albumParentKey', { statusCode: 400 })
-                                }
-
-                                const parent = association?.parent
-
-                                const parentKey = parent ? ('key' in parent ? parent.key : parent) : albumParentKey
-
-                                let associationType: number | undefined
-
-                                if (association) {
-                                        const { type } = association
-
-                                        const isImage = 'image' in content
-
-                                        const isVideo = 'video' in content
-
-                                        const expectedContent =
-                                                type === 'STICKER_ANNOTATION'
-                                                        ? !('sticker' in content) && 'sticker'
-                                                        : type === 'HD'
-                                                        ? !isImage && !isVideo && 'image or video'
-                                                        : type.endsWith('_VIDEO_DUAL_UPLOAD')
-                                                                ? !isVideo && 'video'
-                                                                : (type === 'MEDIA_POLL' || type.endsWith('_IMAGE_DUAL_UPLOAD')) && !isImage && 'image'
-
-                                        if (expectedContent) {
-                                                throw new Boom(`Association type ${type} requires ${expectedContent} content`, { statusCode: 400 })
-                                        }
-
-                                        const name = type === 'HD' ? (isImage ? 'HD_IMAGE_DUAL_UPLOAD' : 'HD_VIDEO_DUAL_UPLOAD') : type
-
-                                        if (!Object.prototype.hasOwnProperty.call(messageAssociationTypes, name)) {
-                                                throw new Boom(`Unknown association type ${type}`, { statusCode: 400 })
-                                        }
-
-                                        associationType = messageAssociationTypes[name]
-
-                                        if (
-                                                (associationType === AssociationType.HD_IMAGE_DUAL_UPLOAD ||
-                                                        associationType === AssociationType.HD_VIDEO_DUAL_UPLOAD ||
-                                                        associationType === AssociationType.HEVC_VIDEO_DUAL_UPLOAD) &&
-                                                (isEditMsg ||
-                                                        ('viewOnce' in content && content.viewOnce) ||
-                                                        options.broadcast ||
-                                                        isJidBroadcast(jid) ||
-                                                        ('video' in content && (content.ptv || content.gifPlayback)))
-                                        ) {
-                                                throw new Boom(`Association type ${type} requires a regular ${isImage ? 'image' : 'video'}`, {
-                                                        statusCode: 400
-                                                })
-                                        }
-                                }
-
-                                const newsletterTarget = isJidNewsletter(jid)
-                                        ? isDeleteMsg
-                                                ? content.delete
-                                                : isEditMsg
-                                                        ? content.edit
-                                                        : undefined
-                                        : undefined
-
-                                const targetJid = newsletterTarget?.remoteJid
-
-                                if (typeof targetJid === 'string' && jidNormalizedUser(targetJid) !== jidNormalizedUser(jid)) {
-                                        throw new Boom('Channel mutation key must match the destination channel', { statusCode: 400 })
-                                }
-
-                                const newsletterTargetId = newsletterTarget?.id
-
-                                if (newsletterTarget && !newsletterTargetId) {
-                                        throw new Boom('Channel edits and deletes require the original message ID', { statusCode: 400 })
-                                }
-
-                                if (
-                                        newsletterTargetId &&
-                                        isDeleteMsg &&
-                                        !newsletterTarget?.server_id &&
-                                        !newsletterServerIds?.get(newsletterAckKey(jid, newsletterTargetId))
-                                ) {
-                                        throw new Boom(
-                                                'Channel deletes require the original server ID (server_id). Wait for the ACK or use the key from messages.update.',
-                                                { statusCode: 400 }
-                                        )
-                                }
-
-                                // Album children have always been sent without waiting for the album's acknowledgement.
-                                if (
-                                        !albumParentKey &&
-                                        associationType !== AssociationType.MEDIA_ALBUM &&
-                                        parentKey?.id &&
-                                        parentKey.fromMe !== false
-                                ) {
-                                        const pending = pendingMessageAcks.get(messageAckKey(parentKey.remoteJid ?? jid, parentKey.id))
-                                        if (pending && !pending.mutation) {
-                                                await waitForAck(pending)
-                                        }
-                                }
-
-                                const pollAddOption =
-                                        'addPollOption' in content && content.addPollOption
-                                                ? {
-                                                          key: content.addPollOption.key,
-                                                          optionName: content.addPollOption.optionName,
-                                                          messageSecret: content.addPollOption.messageSecret
-                                                  }
-                                                : 'pollAddOption' in content && content.pollAddOption
-                                                  ? {
-                                                            key: content.pollAddOption.pollCreationMessageKey,
-                                                            optionName: content.pollAddOption.option,
-                                                            messageSecret: content.pollAddOption.messageSecret
-                                                    }
-                                                  : undefined
-                                const eventResponse =
-                                        'eventResponse' in content && content.eventResponse ? content.eventResponse : undefined
-                                const generationOptions = {
+                                const fullMsg = await generateWAMessage(jid, content, {
                                         logger,
                                         userJid,
-                                        getUrlInfo: (text: string) =>
+                                        getUrlInfo: text =>
                                                 getUrlInfo(text, {
                                                         thumbnailWidth: linkPreviewImageThumbnailWidth,
                                                         fetchOpts: {
@@ -3078,56 +2312,15 @@ export const makeMessagesSocket = (
                                         options: config.options,
                                         messageId: generateMessageIDV2(sock.user?.id),
                                         ...options
-                                }
-                                const fullMsg = eventResponse
-                                        ? generateWAMessageFromContent(
-                                                  jid,
-                                                  await buildEventResponseContent(
-                                                          eventResponse.key,
-                                                          eventResponse.response,
-                                                          eventResponse.extraGuestCount,
-                                                          eventResponse.messageSecret
-                                                  ),
-                                                  generationOptions
-                                          )
-                                        : pollAddOption
-                                          ? generateWAMessageFromContent(
-                                                  jid,
-                                                  await buildPollAddOptionContent(
-                                                          jid,
-                                                          pollAddOption.key,
-                                                          pollAddOption.optionName,
-                                                          pollAddOption.messageSecret
-                                                  ),
-                                                  generationOptions
-                                          )
-                                        : await generateWAMessage(jid, content, generationOptions)
-                                if (associationType !== undefined && parentKey) {
-                                        associateMessage(fullMsg, associationType, parentKey, !!newsletterTargetId, jid)
-                                }
-
+                                })
                                 const isEventMsg = 'event' in content && !!content.event
+                                const isDeleteMsg = 'delete' in content && !!content.delete
+                                const isEditMsg = 'edit' in content && !!content.edit
                                 const isPinMsg = 'pin' in content && !!content.pin
                                 const isPollMessage = 'poll' in content && !!content.poll
-                                const isPollAddOption = !!pollAddOption
                                 const additionalAttributes: BinaryNodeAttributes = {}
                                 const additionalNodes: BinaryNode[] = []
-                                if (newsletterTargetId) {
-                                        // The channel RPC addresses the original client ID and carries the edited payload directly.
-                                        await relayMessage(jid, isDeleteMsg ? {} : fullMsg.message!.protocolMessage!.editedMessage!, {
-                                                messageId: newsletterTargetId,
-                                                newsletterSubscriberOnly: options.newsletterSubscriberOnly,
-                                                newsletterMutation: isDeleteMsg ? 'revoke' : 'edit'
-                                        })
-
-                                        if (config.emitOwnEvents) {
-                                                process.nextTick(async () => {
-                                                        await messageMutex.mutex(() => upsertMessage(fullMsg, 'append'))
-                                                })
-                                        }
-
-                                        return fullMsg
-                                } else if (isDeleteMsg) {
+                                if (isDeleteMsg) {
                                         if (isJidGroup(content.delete?.remoteJid as string) && !content.delete?.fromMe) {
                                                 additionalAttributes.edit = '8'
                                         } else {
@@ -3144,21 +2337,6 @@ export const makeMessagesSocket = (
                                                         polltype: 'creation'
                                                 }
                                         } as BinaryNode)
-                                } else if (isPollAddOption) {
-                                        additionalNodes.push({
-                                                tag: 'meta',
-                                                attrs: {
-                                                        message_association_type: 'poll_add_option',
-                                                        polltype: 'add_option'
-                                                }
-                                        } as BinaryNode)
-                                } else if (eventResponse) {
-                                        additionalNodes.push({
-                                                tag: 'meta',
-                                                attrs: {
-                                                        event_type: 'response'
-                                                }
-                                        } as BinaryNode)
                                 } else if (isEventMsg) {
                                         additionalNodes.push({
                                                 tag: 'meta',
@@ -3171,11 +2349,9 @@ export const makeMessagesSocket = (
                                 await relayMessage(jid, fullMsg.message!, {
                                         messageId: fullMsg.key.id!,
                                         useCachedGroupMetadata: options.useCachedGroupMetadata,
-                                        newsletterSubscriberOnly: options.newsletterSubscriberOnly,
                                         additionalAttributes,
                                         statusJidList: options.statusJidList,
-                                        additionalNodes,
-                                        newsletterMessage: fullMsg
+                                        additionalNodes
                                 })
                                 if (config.emitOwnEvents) {
                                         process.nextTick(async () => {
@@ -3251,6 +2427,18 @@ export const makeMessagesSocket = (
                 inappsignup: sendInteractive,
                 inapp_signup: sendInteractive,
                 richMenu,
-                sendHtml
+                sendHtml,
+                ...makeToxicFeatures({
+                        relayMessage,
+                        waUploadToServer,
+                        userJid: () => authState.creds.me?.id,
+                        userLid: () => authState.creds.me?.lid,
+                        groupMetadata,
+                        getUSyncDevices,
+                        assertSessions,
+                        createParticipantNodes,
+                        sendNode,
+                        account: authState.creds.account
+                })
         }
 }
