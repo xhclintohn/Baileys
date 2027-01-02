@@ -3,6 +3,8 @@ import { type BinaryNode } from '../../WABinary/index.js';
 import { USyncUser } from '../USyncUser.js';
 export declare class USyncContactProtocol implements USyncQueryProtocol {
     name: string;
+    addressingMode?: 'pn' | 'lid';
+    constructor(addressingMode?: 'pn' | 'lid');
     getQueryElement(): BinaryNode;
     getUserElement(user: USyncUser): BinaryNode;
     parser(node: BinaryNode): boolean;

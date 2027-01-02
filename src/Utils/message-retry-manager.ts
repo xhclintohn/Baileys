@@ -1,6 +1,7 @@
 import { LRUCache } from 'lru-cache'
 import type { proto } from '../../WAProto/index.js'
 import type { ILogger } from './logger'
+import { stringifyMessageIdentity, type MessageIdentity } from './message-identity'
 
 const RECENT_MESSAGES_SIZE = 512
 
@@ -184,17 +185,19 @@ export class MessageRetryManager {
 		return errorCode !== undefined && MAC_ERROR_CODES.has(errorCode)
 	}
 
-	incrementRetryCount(messageId: string): number {
+	incrementRetryCount(messageId: string | MessageIdentity): number {
+		messageId = this.resolveKey(messageId)
 		this.retryCounters.set(messageId, (this.retryCounters.get(messageId) || 0) + 1)
 		this.statistics.totalRetries++
 		return this.retryCounters.get(messageId)!
 	}
 
-	getRetryCount(messageId: string): number {
-		return this.retryCounters.get(messageId) || 0
+	getRetryCount(messageId: string | MessageIdentity): number {
+		return this.retryCounters.get(this.resolveKey(messageId)) || 0
 	}
 
-	restoreRetryCount(messageId: string, retryCount: number): void {
+	restoreRetryCount(messageId: string | MessageIdentity, retryCount: number): void {
+		messageId = this.resolveKey(messageId)
 		if (!Number.isFinite(retryCount)) {
 			retryCount = this.maxMsgRetryCount
 		}
@@ -204,25 +207,30 @@ export class MessageRetryManager {
 		}
 	}
 
-	hasExceededMaxRetries(messageId: string): boolean {
+	hasExceededMaxRetries(messageId: string | MessageIdentity): boolean {
 		return this.getRetryCount(messageId) >= this.maxMsgRetryCount
 	}
 
-	markRetrySuccess(messageId: string): void {
+	markRetrySuccess(messageId: string | MessageIdentity): void {
+		const recentId = typeof messageId === 'string' ? messageId : messageId.id || ''
+		messageId = this.resolveKey(messageId)
 		this.statistics.successfulRetries++
 		this.retryCounters.delete(messageId)
 		this.cancelPendingPhoneRequest(messageId)
-		this.removeRecentMessage(messageId)
+		this.removeRecentMessage(recentId)
 	}
 
-	markRetryFailed(messageId: string): void {
+	markRetryFailed(messageId: string | MessageIdentity): void {
+		const recentId = typeof messageId === 'string' ? messageId : messageId.id || ''
+		messageId = this.resolveKey(messageId)
 		this.statistics.failedRetries++
 		this.retryCounters.delete(messageId)
 		this.cancelPendingPhoneRequest(messageId)
-		this.removeRecentMessage(messageId)
+		this.removeRecentMessage(recentId)
 	}
 
-	schedulePhoneRequest(messageId: string, callback: () => void, delay: number = PHONE_REQUEST_DELAY): void {
+	schedulePhoneRequest(messageId: string | MessageIdentity, callback: () => void, delay: number = PHONE_REQUEST_DELAY): void {
+		messageId = this.resolveKey(messageId)
 		this.cancelPendingPhoneRequest(messageId)
 
 		this.pendingPhoneRequests[messageId] = setTimeout(() => {
@@ -234,7 +242,8 @@ export class MessageRetryManager {
 		this.logger.debug(`Scheduled phone request for message ${messageId} with ${delay}ms delay`)
 	}
 
-	cancelPendingPhoneRequest(messageId: string): void {
+	cancelPendingPhoneRequest(messageId: string | MessageIdentity): void {
+		messageId = this.resolveKey(messageId)
 		const timeout = this.pendingPhoneRequests[messageId]
 		if (timeout) {
 			clearTimeout(timeout)
@@ -282,6 +291,10 @@ export class MessageRetryManager {
 
 	deleteBaseKey(addr: string, msgId: string): void {
 		this.baseKeys.delete(`${addr}:${msgId}`)
+	}
+
+	private resolveKey(messageId: string | MessageIdentity): string {
+		return typeof messageId === 'string' ? messageId : stringifyMessageIdentity(messageId)
 	}
 
 	private keyToString(key: RecentMessageKey): string {

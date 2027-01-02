@@ -32,6 +32,7 @@ export interface GroupMetadata {
     restrict?: boolean;
     announce?: boolean;
     memberAddMode?: boolean;
+    allowAdminReports?: boolean;
     joinApprovalMode?: boolean;
     suspended?: boolean;
     isCommunity?: boolean;
@@ -43,6 +44,13 @@ export interface GroupMetadata {
     author?: string;
     authorPn?: string;
     authorUsername?: string;
+}
+export interface GroupAdminReport {
+    messageId: string;
+    reporters: {
+        jid: string;
+        timestamp: number;
+    }[];
 }
 export interface WAGroupCreateResponse {
     status: number;

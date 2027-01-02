@@ -13,6 +13,7 @@ export type WAMessage = proto.IWebMessageInfo & {
     messageStubParameters?: any;
     category?: string;
     retryCount?: number;
+    pollAddOption?: proto.Message.IPollAddOptionMessage;
 };
 export type WAMessageContent = proto.IMessage;
 export type WAContactMessage = proto.Message.IContactMessage;
@@ -101,6 +102,7 @@ export type PollMessageOptions = {
     optionImageHashes?: Uint8Array[];
     messageSecret?: Uint8Array;
     toAnnouncementGroup?: boolean;
+    allowAddOption?: boolean;
 };
 export type StickerReactionOptions = {
     key: WAMessageKey;
@@ -129,6 +131,7 @@ export type EventMessageOptions = {
     isCancelled?: boolean;
     isScheduleCall?: boolean;
     extraGuestsAllowed?: boolean;
+    reminderOffsetSec?: number;
     messageSecret?: Uint8Array<ArrayBufferLike>;
 };
 export type ArticleCardOptions = {
@@ -344,6 +347,13 @@ export type AnyRegularMessageContent = (({
 } | {
     pollUpdateMessage: proto.Message.IPollUpdateMessage;
 } | {
+    eventResponse: {
+        key: WAMessageKey;
+        response: 'going' | 'notGoing' | 'maybe';
+        extraGuestCount?: number;
+        messageSecret?: Uint8Array;
+    };
+} | {
     pollAddOptionMessage: proto.Message.IPollAddOptionMessage;
 } | ({
     album: AlbumMessageOptions;
@@ -382,6 +392,10 @@ export type AnyMessageContent = AnyRegularMessageContent | ({
     force?: boolean;
 } & AssociableMessage) | {
     delete: WAMessageKey;
+} | {
+    keep: WAMessageKey;
+} | {
+    unkeep: WAMessageKey;
 } | {
     disappearingMessagesInChat: boolean | number;
 } | {
@@ -429,7 +443,7 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
     ephemeralExpiration?: number | string;
     mediaUploadTimeoutMs?: number;
     statusJidList?: string[];
-    backgroundColor?: string;
+    backgroundColor?: string | number;
     font?: number;
     broadcast?: boolean;
 };
@@ -458,7 +472,7 @@ export type MediaGenerationOptions = {
     mediaCache?: CacheStore;
     mediaUploadTimeoutMs?: number;
     options?: RequestInit;
-    backgroundColor?: string;
+    backgroundColor?: string | number;
     font?: number;
 };
 export type MessageContentGenerationOptions = MediaGenerationOptions & {

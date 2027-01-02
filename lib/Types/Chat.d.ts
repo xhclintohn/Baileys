@@ -27,6 +27,7 @@ export type BotListInfo = {
 export type ChatMutation = {
     syncAction: proto.ISyncActionData;
     index: string[];
+    operation?: proto.SyncdMutation.SyncdOperation;
 };
 export type WAPatchCreate = {
     syncAction: proto.ISyncActionValue;
@@ -56,6 +57,7 @@ export type ChatModification = {
     clear: boolean;
     lastMessages: LastMessageList;
     deleteStarred?: boolean;
+    keepStarred?: boolean;
 } | {
     deleteForMe: {
         deleteMedia: boolean;
@@ -67,6 +69,7 @@ export type ChatModification = {
         messages: {
             id: string;
             fromMe?: boolean;
+            participant?: string | null;
         }[];
         star: boolean;
     };

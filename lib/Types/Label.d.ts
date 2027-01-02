@@ -1,9 +1,14 @@
+import type { proto } from '../../WAProto/index.js';
 export interface Label {
     id: string;
     name: string;
     color: number;
     deleted: boolean;
     predefinedId?: string;
+    type?: proto.SyncActionValue.LabelEditAction.ListType;
+    isActive?: boolean;
+    isImmutable?: boolean;
+    orderIndex?: number;
 }
 export interface LabelActionBody {
     id: string;

@@ -55,12 +55,17 @@ import {
         getAllBinaryNodeChildren,
         getBinaryNodeChild,
         getBinaryNodeChildren,
+        isHostedLidUser,
+        isHostedPnUser,
         isLidUser,
+        isPnUser,
+        jidNormalizedUser,
         jidDecode,
         jidEncode,
         S_WHATSAPP_NET
 } from '../WABinary'
 import { BinaryInfo } from '../WAM/BinaryInfo.js'
+import { learnLIDMappings } from '../Signal/lid-mapping'
 import { USyncQuery, USyncUser } from '../WAUSync/'
 import { WebSocketClient } from './Client'
 import { executeWMexQuery } from './mex.js'
@@ -301,46 +306,131 @@ export const makeSocket = (config: SocketConfig) => {
                         ]
                 }
 
-                const result = await query(iq)
-
-                return usyncQuery.parseUSyncQueryResult(result)
+                let lastError: unknown
+                for (let attempt = 0; attempt < 4; attempt++) {
+                        try {
+                                const result = await query(iq)
+                                const parsed = usyncQuery.parseUSyncQueryResult(result)
+                                const retryable = parsed?.errors?.find(error => error.code === 429 || error.code === 503)
+                                if (retryable && attempt < 3) {
+                                        const delayMs = Math.min(1000 * 2 ** attempt, 8000)
+                                        logger.warn({ code: retryable.code, attempt, delayMs }, 'usync rate limited, backing off')
+                                        await new Promise(resolve => setTimeout(resolve, delayMs))
+                                        continue
+                                }
+                                if (parsed?.errors?.length) {
+                                        logger.warn({ errors: parsed.errors, context: usyncQuery.context }, 'usync query returned errors')
+                                }
+                                return parsed
+                        } catch (error: any) {
+                                lastError = error
+                                const statusCode = error?.output?.statusCode || error?.statusCode
+                                if ((statusCode !== 429 && statusCode !== 503) || attempt === 3) {
+                                        throw error
+                                }
+                                const delayMs = Math.min(1000 * 2 ** attempt, 8000)
+                                logger.warn({ statusCode, attempt, delayMs }, 'usync query failed, backing off')
+                                await new Promise(resolve => setTimeout(resolve, delayMs))
+                        }
+                }
+                throw lastError
         }
 
         const onWhatsApp = async (...phoneNumber: string[]) => {
-                let usyncQuery = new USyncQuery()
-
+                const phoneQuery = new USyncQuery()
+                const lidQuery = new USyncQuery()
                 let contactEnabled = false
+                let lidEnabled = false
                 for (const jid of phoneNumber) {
-                        if (isLidUser(jid)) {
-                                logger?.warn('LIDs are not supported with onWhatsApp')
-                                continue
+                        if (isLidUser(jid) || isHostedLidUser(jid)) {
+                                if (!lidEnabled) {
+                                        lidEnabled = true
+                                        lidQuery.withLIDProtocol()
+                                }
+                                lidQuery.withUser(new USyncUser().withId(jidNormalizedUser(jid)))
                         } else {
                                 if (!contactEnabled) {
                                         contactEnabled = true
-                                        usyncQuery = usyncQuery.withContactProtocol()
+                                        phoneQuery.withContactProtocol().withLIDProtocol()
                                 }
-
                                 const phone = `+${jid.replace('+', '').split('@')[0]?.split(':')[0]}`
-                                usyncQuery.withUser(new USyncUser().withPhone(phone))
+                                phoneQuery.withUser(new USyncUser().withPhone(phone))
                         }
                 }
 
-                if (usyncQuery.users.length === 0) {
-                        return [] // return early without forcing an empty query
+                if (phoneQuery.users.length === 0 && lidQuery.users.length === 0) {
+                        return []
                 }
 
-                const results = await executeUSyncQuery(usyncQuery)
+                const [phoneResults, lidResults] = await Promise.all([
+                        phoneQuery.users.length > 0 ? executeUSyncQuery(phoneQuery) : undefined,
+                        lidQuery.users.length > 0
+                                ? executeUSyncQuery(lidQuery).catch(err => {
+                                          if (!phoneQuery.users.length) throw err
+                                          logger.warn({ err }, 'LID lookup failed, returning only the phone number results')
+                                          return undefined
+                                  })
+                                : undefined
+                ])
 
-                if (results) {
-                        return results.list.filter(a => !!a.contact).map(({ contact, id }) => ({ jid: id, exists: contact as boolean }))
+                const output: Array<{ jid: string; exists: boolean; lid?: string }> = []
+                const mappings: Array<{ lid: string; pn: string }> = []
+                if (phoneResults) {
+                        for (const item of phoneResults.list) {
+                                if (!item.contact) continue
+                                const idIsLid = isLidUser(item.id) || isHostedLidUser(item.id)
+                                const lid = idIsLid
+                                        ? item.id
+                                        : typeof item.lid === 'string' && (isLidUser(item.lid) || isHostedLidUser(item.lid))
+                                          ? item.lid
+                                          : undefined
+                                const pn = idIsLid ? item.pn : item.id
+                                if (lid && pn && (isPnUser(pn) || isHostedPnUser(pn))) {
+                                        mappings.push({ lid, pn })
+                                }
+                                output.push({ jid: pn || item.id, exists: item.contact as boolean, ...(lid ? { lid } : {}) })
+                        }
                 }
+                if (lidResults) {
+                        for (const item of lidResults.list) {
+                                if (!item.lid && !item.pn) continue
+                                const lid =
+                                        isLidUser(item.id) || isHostedLidUser(item.id)
+                                                ? item.id
+                                                : typeof item.lid === 'string'
+                                                  ? item.lid
+                                                  : undefined
+                                const replyPn = [item.pn, item.id].find(j => !!j && (isPnUser(j) || isHostedPnUser(j)))
+                                let pn = replyPn ? jidNormalizedUser(replyPn) : undefined
+                                if (lid && pn) {
+                                        mappings.push({ lid, pn })
+                                } else if (lid && !pn) {
+                                        const storedPn =
+                                                mappings.find(m => m.lid === lid)?.pn ||
+                                                (await signalRepository.lidMapping.getPNForLID(lid).catch(() => null))
+                                        if (storedPn) pn = jidNormalizedUser(storedPn)
+                                }
+                                output.push({ jid: pn || item.id, exists: true, ...(lid ? { lid } : {}) })
+                        }
+                }
+                if (mappings.length > 0) {
+                        await learnLIDMappings(signalRepository, mappings).catch(err => {
+                                logger.warn({ err, count: mappings.length }, 'failed to learn LID mappings from onWhatsApp')
+                        })
+                }
+                return output
         }
 
+        let lidLookupsPausedUntil = 0
         const pnFromLIDUSync = async (jids: string[]): Promise<LIDMapping[] | undefined> => {
+                if (Date.now() < lidLookupsPausedUntil) {
+                        logger.debug({ until: lidLookupsPausedUntil }, 'server asked to back off, skipping the LID lookup')
+                        return []
+                }
                 const usyncQuery = new USyncQuery().withLIDProtocol().withContext('background')
 
                 for (const jid of jids) {
-                        if (isLidUser(jid)) {
+                        if (isLidUser(jid) || isHostedLidUser(jid)) {
                                 logger?.warn('LID user found in LID fetch call')
                                 continue
                         } else {
@@ -353,9 +443,20 @@ export const makeSocket = (config: SocketConfig) => {
                 }
 
                 const results = await executeUSyncQuery(usyncQuery)
+                const backoff = results?.errors?.find(error => error.protocol === 'lid')?.backoff
+                if (backoff) {
+                        lidLookupsPausedUntil = Math.max(lidLookupsPausedUntil, Date.now() + backoff * 1000)
+                }
 
                 if (results) {
-                        return results.list.filter(a => !!a.lid).map(({ lid, id }) => ({ pn: id, lid: lid as string }))
+                        return results.list
+                                .filter(a => !!a.lid || !!a.pn)
+                                .map(({ lid, id, pn }) => {
+                                        const lidJid = isLidUser(id) || isHostedLidUser(id) ? id : (lid as string)
+                                        const pnJid = pn || id
+                                        return { pn: pnJid, lid: lidJid }
+                                })
+                                .filter(({ lid, pn }) => (isLidUser(lid) || isHostedLidUser(lid)) && (isPnUser(pn) || isHostedPnUser(pn)))
                 }
 
                 return []
@@ -366,6 +467,11 @@ export const makeSocket = (config: SocketConfig) => {
         const { creds } = authState
         const keys = addTransactionCapability(authState.keys, logger, transactionOpts)
         const signalRepository = makeSignalRepository({ creds, keys }, logger, pnFromLIDUSync)
+        signalRepository.lidMapping.setOnMappingsStored?.(mappings => {
+                for (const mapping of mappings) {
+                        ev.emit('lid-mapping.update', mapping)
+                }
+        })
 
         let lastDateRecv: Date
         let epoch = 1
@@ -971,13 +1077,13 @@ export const makeSocket = (config: SocketConfig) => {
                                 return
                         }
 
+                        qrTimer = setTimeout(genPairQR, qrMs)
+                        qrMs = qrTimeout || 20_000
+
                         if (!renderer.next()) {
                                 void end(new Boom('QR refs attempts ended', { statusCode: DisconnectReason.timedOut }))
                                 return
                         }
-
-                        qrTimer = setTimeout(genPairQR, qrMs)
-                        qrMs = qrTimeout || 20_000
                 }
 
                 genPairQR()
@@ -1039,17 +1145,16 @@ export const makeSocket = (config: SocketConfig) => {
                         process.nextTick(async () => {
                                 try {
                                         const myPN = authState.creds.me!.id
-
-                                        await signalRepository.lidMapping.storeLIDPNMappings([{ lid: myLID, pn: myPN }])
-
                                         const { user, device } = jidDecode(myPN)!
+                                        const { [user]: existingDevices } = await authState.keys.get('device-list', [user])
+                                        const mergedDevices = [...new Set([...(existingDevices || []), '0', device?.toString() || '0'])]
                                         await authState.keys.set({
                                                 'device-list': {
-                                                        [user]: [device?.toString() || '0']
+                                                        [user]: mergedDevices
                                                 }
                                         })
 
-                                        await signalRepository.migrateSession(myPN, myLID)
+                                        await learnLIDMappings(signalRepository, [{ lid: myLID, pn: myPN }])
 
                                         logger.info({ myPN, myLID }, 'Own LID session created successfully')
                                 } catch (error) {

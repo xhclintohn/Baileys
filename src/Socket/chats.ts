@@ -51,7 +51,7 @@ import {
 	storeTcTokensFromHistorySync
 } from '../Utils'
 import { makeMutex } from '../Utils/make-mutex'
-import processMessage from '../Utils/process-message'
+import processMessage, { isRecoveredGroupMessage } from '../Utils/process-message'
 import { buildTcTokenFromJid } from '../Utils/tc-token-utils'
 import {
 	type BinaryNode,
@@ -232,22 +232,9 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		return key
 	}
 
-	const extractPrivacySettings = (result: BinaryNode | undefined) => {
-		if (!result) {
-			return undefined
-		}
-
-		const privacyNode = getBinaryNodeChild(result, 'privacy')
-		if (!privacyNode) {
-			return undefined
-		}
-
-		return reduceBinaryNodeToDictionary(privacyNode, 'category')
-	}
-
 	const fetchPrivacySettings = async (force = false) => {
 		if (!privacySettings || force) {
-			const result = await query({
+			const { content } = await query({
 				tag: 'iq',
 				attrs: {
 					xmlns: 'privacy',
@@ -256,13 +243,10 @@ export const makeChatsSocket = (config: SocketConfig) => {
 				},
 				content: [{ tag: 'privacy', attrs: {} }]
 			})
-			const settings = extractPrivacySettings(result)
-			if (settings) {
-				privacySettings = settings
-			}
+			privacySettings = reduceBinaryNodeToDictionary(content?.[0] as BinaryNode, 'category')
 		}
 
-		return privacySettings || {}
+		return privacySettings
 	}
 
 	const privacyQuery = async (name: string, value: string) => {
@@ -878,18 +862,24 @@ export const makeChatsSocket = (config: SocketConfig) => {
 		const me = authState.creds.me!
 		const isAvailableType = type === 'available'
 		if (isAvailableType || type === 'unavailable') {
+			if (!me.name) {
+				logger.warn('no name present, ignoring presence update request...')
+				return
+			}
+
 			ev.emit('connection.update', { isOnline: isAvailableType })
 
 			if (isAvailableType) {
 				void sendUnifiedSession()
 			}
 
-			const attrs: BinaryNode['attrs'] = { type }
-			if (me.name) {
-				attrs.name = me.name.replace(/@/g, '')
-			}
-
-			await sendNode({ tag: 'presence', attrs })
+			await sendNode({
+				tag: 'presence',
+				attrs: {
+					name: me.name.replace(/@/g, ''),
+					type
+				}
+			})
 		} else {
 			const { server } = jidDecode(toJid)!
 			const isLid = server === 'lid'
@@ -943,14 +933,14 @@ export const makeChatsSocket = (config: SocketConfig) => {
 				lastSeen: attrs.last && attrs.last !== 'deny' ? +attrs.last : undefined,
 				groupOnlineCount: attrs.count ? +attrs.count : undefined
 			}
-		} else if (Array.isArray(content) && content[0]) {
+		} else if (Array.isArray(content)) {
 			const [firstChild] = content
-			let type = firstChild.tag as WAPresence
+			let type = firstChild!.tag as WAPresence
 			if (type === 'paused') {
 				type = 'available'
 			}
 
-			if (firstChild.attrs?.media === 'audio') {
+			if (firstChild!.attrs?.media === 'audio') {
 				type = 'recording'
 			}
 
@@ -1256,7 +1246,9 @@ export const makeChatsSocket = (config: SocketConfig) => {
 	}
 
 	const upsertMessage = ev.createBufferedFunction(async (msg: WAMessage, type: MessageUpsertType) => {
-		ev.emit('messages.upsert', { messages: [msg], type })
+		if (!(type === 'notify' && isRecoveredGroupMessage(msg))) {
+			ev.emit('messages.upsert', { messages: [msg], type })
+		}
 
 		if (!!msg.pushName) {
 			let jid = msg.key.fromMe ? authState.creds.me!.id : msg.key.participant || msg.key.remoteJid

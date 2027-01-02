@@ -82,6 +82,10 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         messageSecret: Uint8Array;
         creatorJid?: string;
     }) => Promise<import("../Types").WAMessage>;
+    sendEventResponse: (jid: string, key: WAMessageKey, response: "going" | "notGoing" | "maybe", options?: {
+        extraGuestCount?: number;
+        messageSecret?: Uint8Array;
+    }) => Promise<import("../Types").WAMessage>;
     pinMessage: (jid: string, key: WAMessageKey, duration?: 86400 | 604800 | 2592000) => Promise<import("../Types").WAMessage>;
     unpinMessage: (jid: string, key: WAMessageKey) => Promise<import("../Types").WAMessage>;
     sendReceipt: (jid: string, participant: string | undefined, messageIds: string[], type: import("../Types").MessageReceiptType) => Promise<void>;
@@ -110,7 +114,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
         url: string;
     } | proto.Message.IChatCustomImageWallpaper, options?: import("../Types").ChatWallpaperOptions & import("../Types").MessageRelayOptions) => Promise<string>;
     toxicHandler: import("./groupStatus.js").ToxicHandler;
-    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../WABinary").JidWithDevice[]>;
+    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | import("@cacheable/node-cache").NodeCache<import("../WABinary").FullJid[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
@@ -372,6 +376,15 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     groupToggleEphemeral: (jid: string, ephemeralExpiration: number) => Promise<void>;
     groupSettingUpdate: (jid: string, setting: "announcement" | "not_announcement" | "locked" | "unlocked") => Promise<void>;
     groupMemberAddMode: (jid: string, mode: "admin_add" | "all_member_add") => Promise<void>;
+    groupAllowAdminReports: (jid: string, allow: boolean) => Promise<void>;
+    groupFetchAdminReports: (jid: string) => Promise<{
+        messageId: string;
+        reporters: {
+            jid: string;
+            timestamp: number;
+        }[];
+    }[]>;
+    groupReportMessageToAdmins: (jid: string, messageId: string) => Promise<void>;
     groupJoinApprovalMode: (jid: string, mode: "on" | "off") => Promise<void>;
     groupFetchAllParticipating: () => Promise<{
         [_: string]: GroupMetadata;
@@ -405,6 +418,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
+    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, options?: import("../Utils").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
@@ -444,6 +458,7 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     star: (jid: string, messages: {
         id: string;
         fromMe?: boolean;
+        participant?: string | null;
     }[], star: boolean) => Promise<void>;
     addOrEditQuickReply: (quickReply: import("../Types/Bussines.js").QuickReplyAction) => Promise<void>;
     removeQuickReply: (timestamp: string) => Promise<void>;
@@ -487,7 +502,8 @@ export declare const makeCommunitiesSocket: (config: SocketConfig) => {
     onWhatsApp: (...phoneNumber: string[]) => Promise<{
         jid: string;
         exists: boolean;
-    }[] | undefined>;
+        lid?: string;
+    }[]>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("../Types").NewChatMessageCapInfo>;
     offlineResume: {

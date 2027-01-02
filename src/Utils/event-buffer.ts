@@ -13,6 +13,7 @@ import type {
 } from '../Types'
 import { WAMessageStatus } from '../Types'
 import { trimUndefined } from './generics'
+import { stringifyMessageIdentity } from './message-identity'
 import type { ILogger } from './logger'
 import { updateMessageWithReaction, updateMessageWithReceipt } from './messages'
 import { isRealMessage, shouldIncrementChatUnread } from './process-message'
@@ -48,7 +49,44 @@ type BaileysBufferableEventEmitter = BaileysEventEmitter & {
 }
 
 export const makeEventBuffer = (logger: ILogger): BaileysBufferableEventEmitter => {
-	const ev = new EventEmitter()
+	const ev = new EventEmitter({ captureRejections: false })
+	const reportRejection = (error: unknown, events: string[]) => {
+		process.nextTick(() => {
+			if (ev.listenerCount('error')) {
+				ev.emit('error', error)
+				return
+			}
+			logger.error(
+				{ err: error, event: events.join() },
+				events.includes('creds.update')
+					? 'a listener of creds.update failed, the credentials may not be saved'
+					: 'an async listener failed'
+			)
+		})
+	}
+	const wrappedListeners = new WeakMap<object, Map<string | symbol, (...args: any[]) => any>>()
+	const protectListener = (name: string | symbol, listener: (...args: any[]) => any) => {
+		const wrapped = function (this: unknown, ...args: any[]) {
+			const result = Reflect.apply(listener, this, args)
+			if (result && typeof result.then === 'function') {
+				result.then(undefined, (error: unknown) => reportRejection(error, [String(name)]))
+			}
+			return result
+		}
+		let byName = wrappedListeners.get(listener)
+		if (!byName) {
+			byName = new Map()
+			wrappedListeners.set(listener, byName)
+		}
+		byName.set(name, wrapped)
+		return wrapped
+	}
+	const originalOn = ev.on.bind(ev)
+	const originalOnce = ev.once.bind(ev)
+	ev.on = ((name: string | symbol, listener: (...args: any[]) => any) =>
+		originalOn(name, name === 'event' || name === 'error' ? listener : protectListener(name, listener))) as typeof ev.on
+	ev.once = ((name: string | symbol, listener: (...args: any[]) => any) =>
+		originalOnce(name, name === 'event' || name === 'error' ? listener : protectListener(name, listener))) as typeof ev.once
 	const historyCache = new Set<string>()
 
 	let data = makeBufferData()
@@ -136,7 +174,12 @@ export const makeEventBuffer = (logger: ILogger): BaileysBufferableEventEmitter 
 	return {
 		process(handler) {
 			const listener = async (map: BaileysEventData) => {
-				await handler(map)
+				const events = Object.keys(map)
+				try {
+					await handler(map)
+				} catch (error) {
+					reportRejection(error, events)
+				}
 			}
 
 			ev.on('event', listener)
@@ -202,7 +245,7 @@ export const makeEventBuffer = (logger: ILogger): BaileysBufferableEventEmitter 
 			}
 		},
 		on: (...args) => ev.on(...args),
-		off: (...args) => ev.off(...args),
+		off: (name: any, listener: any) => ev.off(name, wrappedListeners.get(listener)?.get(name) || listener),
 		removeAllListeners: (...args) => ev.removeAllListeners(...args),
 		destroy() {
 			if (bufferTimeout) {
@@ -283,13 +326,6 @@ function append<E extends BufferableEvent>(
 						data.historySets.contacts[contact.id] = contact
 						historyCache.add(historyContactId)
 					}
-				}
-
-				const historyContact = data.historySets.contacts[contact.id]
-				const priorUpdate = data.contactUpdates[contact.id]
-				if (historyContact && priorUpdate) {
-					delete data.contactUpdates[contact.id]
-					Object.assign(historyContact, trimUndefined(priorUpdate), { ...trimUndefined(historyContact) })
 				}
 			}
 
@@ -425,9 +461,8 @@ function append<E extends BufferableEvent>(
 				}
 
 				if (data.contactUpdates[contact.id]) {
-					const priorUpdate = data.contactUpdates[contact.id]!
+					upsert = Object.assign(data.contactUpdates[contact.id]!, trimUndefined(contact)) as Contact
 					delete data.contactUpdates[contact.id]
-					Object.assign(upsert, trimUndefined(priorUpdate), trimUndefined({ ...contact }))
 				}
 			}
 
@@ -551,10 +586,10 @@ function append<E extends BufferableEvent>(
 			const groupUpdates = eventData as BaileysEventMap['groups.update']
 			for (const update of groupUpdates) {
 				const id = update.id!
-				const existing = data.groupUpdates[id]
-				data.groupUpdates[id] = existing
-					? { ...existing, author: undefined, authorPn: undefined, authorUsername: undefined, ...update }
-					: { ...update }
+				const groupUpdate = data.groupUpdates[id] || {}
+				if (!data.groupUpdates[id]) {
+					data.groupUpdates[id] = Object.assign(groupUpdate, update)
+				}
 			}
 
 			break
@@ -699,4 +734,4 @@ function concatChats<C extends Partial<Chat>>(a: C, b: Partial<Chat>) {
 	return Object.assign(a, b)
 }
 
-const stringifyMessageKey = (key: WAMessageKey) => `${key.remoteJid},${key.id},${key.fromMe ? '1' : '0'}`
+const stringifyMessageKey = (key: WAMessageKey) => stringifyMessageIdentity(key)

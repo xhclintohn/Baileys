@@ -14,9 +14,9 @@ If you find this project helpful, consider [following me on GitHub](https://gith
 
 This is **toxic-baileys** — a fork of the Baileys WhatsApp Web API, built for bots that run in real groups with real people. It does everything upstream Baileys does, plus the things bots actually need day to day: LID mapping so you always know who sent a message, view-once recovery, group statuses, channels, HD media, AI groups, chat themes and wallpapers, audio stickers, pairing codes, and the security fixes upstream hasn't shipped yet. Drop-in replacement for `@whiskeysockets/baileys` — same API, more of it works.
 
-**Maintainer:** xh_clinton
+**Maintainer:** xhclinton
 
----
+-
 
 > [!IMPORTANT]
 > ### LID Mapping — Critical Feature in This Fork
@@ -24,10 +24,14 @@ This is **toxic-baileys** — a fork of the Baileys WhatsApp Web API, built for 
 >
 > This fork ships a complete `LIDMappingStore` (bidirectional LRU cache + persistent key store) and `UsyncLIDProtocol` so your bot always knows the real phone number behind every `@lid` JID. See the **[LID Mapping System](#lid-mapping-system)** section for full integration details.
 
----
+-
 
 ## Table of Contents
 
+- [Premium Sticker](#premium-sticker)
+- [Purple Group Status](#purple-group-status)
+- [Rich Message](#rich-message)
+- [Participant Tag](#participant-tag)
 - [Changelog](#changelog)
 - [⭐ Features](#-features)
 - [Installation](#installation)
@@ -82,7 +86,7 @@ Every version and what changed in it is listed in [CHANGELOG.md](CHANGELOG.md).
 
 [![Changelog](https://img.shields.io/badge/Changelog-View%20all%20versions-blue?style=for-the-badge)](CHANGELOG.md)
 
----
+-
 
 ## ⭐ Features
 A quick tour of what you get out of the box
@@ -121,7 +125,62 @@ A quick tour of what you get out of the box
 
 </details>
 
----
+-
+
+## Premium Sticker
+
+Send a sticker with the premium flag set, the same way animated Lottie `.was` stickers are marked. Works with a normal sticker buffer, no conversion needed.
+
+```js
+await sock.sendPremiumSticker(chatJid, { sticker: buffer, isAnimated: false })
+```
+
+Options: `isAnimated`, `width`, `height` and `premium` (default `1`, written as proto field 24). Returns the message id.
+
+-
+
+## Purple Group Status
+
+Post a group status with the purple close-friends ring. Text, image, video, audio and sticker all work.
+
+```js
+await sock.sendPurpleGroupStatus(groupJid, { text: 'hello 💜' })
+await sock.sendPurpleGroupStatus(groupJid, { image: buffer, caption: 'Toxic-MD' })
+```
+
+Options: `caption`, `mimetype`, `gifPlayback`, `ptt`, `listName`, `listEmoji`, `textArgb` and `backgroundArgb`. Returns the message id.
+
+-
+
+## Rich Message
+
+Send a Meta AI style rich message in one call - text, a code block with highlighting, a table, and media through the Jarvis unified response path.
+
+```js
+await sock.sendRichMessage(chatJid, { text: 'Toxic-MD', code: "console.log('hi')" })
+await sock.sendRichMessage(chatJid, {
+  text: 'Toxic-MD',
+  table: 'Head,Value;Bot,Toxic-MD',
+  media: { kind: 'image', buffer, mimetype: 'image/jpeg', fileName: 'toxic.jpg' }
+})
+```
+
+Options: `text`, `code`, `codeLanguage`, `table` as `Head,Value;Bot,Toxic-MD` or a rows array, `tableTitle`, and `media` with `kind` image, video, document, audio or sticker plus `buffer`, `mimetype` and `fileName`. Returns the message id. For the chainable builder API, see [Rich Message Builders](#rich-message-builders).
+
+-
+
+## Participant Tag
+
+Tag everyone in a group so each person sees their own mention, instead of one shared mention text for everybody.
+
+```js
+await sock.participantTag(groupJid)
+await sock.participantTag(groupJid, { formatText: jid => `Hii @${jid.split('@')[0]}` })
+```
+
+Options: `text`, `formatText`, `chunkSize` (default 12) and `chunkDelayMs` (default 1500). Add your own per-group cooldown in the bot so it cannot be spammed. Returns the message id.
+
+-
 
 ## Installation
 Pick whichever one suits you
@@ -150,7 +209,7 @@ npm install github:xhclintohn/Baileys
 }
 ```
 
----
+-
 
 ## 🚀 Quick Start
 Get connected in under a minute.
@@ -245,7 +304,7 @@ connectWithPairing().catch(console.error);
 ```
 </details>
 
----
+-
 
 ## Connection & Configuration
 Tune how your bot connects to WhatsApp.
@@ -278,7 +337,7 @@ sock.ev.on('groups.update', async ([event]) => {
 ```
 </details>
 
----
+-
 
 ## Authentication State Management
 How your bot remembers who it is between restarts
@@ -333,7 +392,7 @@ sock.ev.on('creds.update', async (creds) => await db.saveAuthCreds(creds));
 ```
 </details>
 
----
+-
 
 ## LID Mapping System
 
@@ -523,7 +582,7 @@ async function resolveLid(lidJid, sock, lidPhoneCache) {
 > [!NOTE]
 > **Session file cleanup warning:** If your bot cleans up session files periodically, make sure `lid-mapping-*` files are preserved in your keep-list, or your mapping cache will be lost on restart and need to be re-fetched from WhatsApp's servers.
 
----
+-
 
 ## Pairing Handler
 
@@ -572,7 +631,7 @@ One pairing per number runs at a time — a second call for the same number fail
 
 </details>
 
----
+-
 
 ## Chat Wallpaper
 
@@ -659,7 +718,7 @@ await setGroupWallpaper(sock, jid, buffer);
 
 </details>
 
----
+-
 
 ## Chat Themes
 
@@ -696,7 +755,7 @@ Available presets: `Default-Blue@Minimal`, `Default-Blue@Tonal@Minimal`, `Emeral
 
 </details>
 
----
+-
 
 ## View Once
 
@@ -753,7 +812,7 @@ if (got) await sock.sendMessage(chatJid, { image: got.buffer })
 
 Lower-level pieces are exported too if you want to build your own flow: `getViewOnceMedia(content)` detects view-once media (wrapper or inline flag) and returns `{ type, media }`, and `downloadViewOnceMessage(sock, message)` downloads one view-once message directly, returning `null` when it carries no keys.
 
----
+-
 
 ## AI Groups
 
@@ -812,7 +871,7 @@ await sock.aiGroupAddBot('1234567890@g.us');
 
 </details>
 
----
+-
 
 ## Interoperability API
 
@@ -868,7 +927,7 @@ await sock.optInIntegrators([12]);
 
 </details>
 
----
+-
 
 ## USync Protocol
 
@@ -927,7 +986,7 @@ console.log('MEX result:', result);
 
 </details>
 
----
+-
 
 ## Sending Messages
 
@@ -1487,7 +1546,7 @@ await sock.sendMessage(jid, {
 ```
 </details>
 
----
+-
 
 ## Rich Message Builders
 
@@ -1571,7 +1630,7 @@ await reply.send(jid, { quoted: m });
 Image resizing goes through `sharp` and video thumbnail extraction through `fluent-ffmpeg`, both optional — if they're not installed, those specific features fall back gracefully instead of throwing.
 </details>
 
----
+-
 
 ## Chat & Message Management
 
@@ -1589,7 +1648,7 @@ await sock.sendMessage(jid, { delete: m.key });
 ```
 </details>
 
----
+-
 
 ## Group Management
 
@@ -1615,7 +1674,7 @@ const all = await sock.groupFetchAllParticipating();
 ```
 </details>
 
----
+-
 
 ## User & Profile Management
 
@@ -1637,7 +1696,7 @@ await sock.sendPresenceUpdate('paused', jid);
 ```
 </details>
 
----
+-
 
 ## Username Management
 
@@ -1704,7 +1763,7 @@ console.log(result?.list[0]);
 ```
 </details>
 
----
+-
 
 ## Newsletter / Channel Management
 
@@ -1741,7 +1800,7 @@ await sock.newsletterUnmute('1234567890@newsletter');
 ```
 </details>
 
----
+-
 
 ## Privacy & Block Management
 
@@ -1764,7 +1823,7 @@ const blocked = await sock.fetchBlocklist();
 ```
 </details>
 
----
+-
 
 ## Data Store Implementation
 
@@ -1799,7 +1858,7 @@ const groupStory = await toxicHandler.handleGroupStory(content, jid, quoted);
 ```
 </details>
 
----
+-
 
 ## Utility Functions
 
@@ -1845,7 +1904,7 @@ const votes = getAggregateVotesInPollMessage(
 ```
 </details>
 
----
+-
 
 ## Best Practices & Tips
 A few things that will save you headaches down the road
@@ -1935,7 +1994,7 @@ await queue.add(jid, { text: 'Message 2' });
 ```
 </details>
 
----
+-
 
 ## Important Legal Notice
 
@@ -1946,7 +2005,7 @@ This project is **NOT** affiliated with, authorized, maintained, sponsored, or e
 - Respect WhatsApp's Terms of Service and rate limits
 - The maintainer assumes NO liability for misuse or damages
 
----
+-
 
 ## Getting Help
 
@@ -1960,7 +2019,7 @@ This project is **NOT** affiliated with, authorized, maintained, sponsored, or e
 
 </div>
 
----
+-
 
 ## License
 
@@ -1968,11 +2027,11 @@ MIT License. See [LICENSE](LICENSE) for details.
 
 **Credits:** Original Baileys by [WhiskeySockets](https://github.com/WhiskeySockets/Baileys) · toxic-baileys enhancements by **𝐱𝐡_𝐜𝐥𝐢𝐧𝐭𝐨𝐧 **
 
----
+-
 
 <div align="center">
 
- **toxic-baileys** — built by **xh_clinton**
+ **toxic-baileys** — built by **xhclinton**
 
 *The most powerful WhatsApp automation toolkit*
 

@@ -14,6 +14,7 @@ export type WAMessage = proto.IWebMessageInfo & {
         messageStubParameters?: any
         category?: string
         retryCount?: number
+        pollAddOption?: proto.Message.IPollAddOptionMessage
 }
 export type WAMessageContent = proto.IMessage
 export type WAContactMessage = proto.Message.IContactMessage
@@ -144,6 +145,7 @@ export type PollMessageOptions = {
         optionImageHashes?: Uint8Array[]
         messageSecret?: Uint8Array
         toAnnouncementGroup?: boolean
+        allowAddOption?: boolean
 }
 
 export type StickerReactionOptions = {
@@ -175,6 +177,7 @@ export type EventMessageOptions = {
         isCancelled?: boolean
         isScheduleCall?: boolean
         extraGuestsAllowed?: boolean
+        reminderOffsetSec?: number
         messageSecret?: Uint8Array<ArrayBufferLike>
 }
 
@@ -410,6 +413,14 @@ export type AnyRegularMessageContent = (
                         pollUpdateMessage: proto.Message.IPollUpdateMessage
           }
         | {
+                        eventResponse: {
+                                key: WAMessageKey
+                                response: 'going' | 'notGoing' | 'maybe'
+                                extraGuestCount?: number
+                                messageSecret?: Uint8Array
+                        }
+          }
+        | {
                         pollAddOptionMessage: proto.Message.IPollAddOptionMessage
           }
         | ({
@@ -476,6 +487,12 @@ export type AnyMessageContent =
                         delete: WAMessageKey
           }
         | {
+                        keep: WAMessageKey
+          }
+        | {
+                        unkeep: WAMessageKey
+          }
+        | {
                         disappearingMessagesInChat: boolean | number
           }
         | {
@@ -525,7 +542,7 @@ export type MiscMessageGenerationOptions = MinimalRelayOptions & {
         ephemeralExpiration?: number | string
         mediaUploadTimeoutMs?: number
         statusJidList?: string[]
-        backgroundColor?: string
+        backgroundColor?: string | number
         font?: number
         broadcast?: boolean
 }
@@ -557,7 +574,7 @@ export type MediaGenerationOptions = {
 
         options?: RequestInit
 
-        backgroundColor?: string
+        backgroundColor?: string | number
 
         font?: number
 }

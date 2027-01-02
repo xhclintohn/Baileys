@@ -1,4 +1,5 @@
 import { proto } from '../../WAProto/index.js'
+import type { LIDMapping } from './Auth'
 import type { LIDMappingStore } from '../Signal/lid-mapping'
 
 type DecryptGroupSignalOpts = {
@@ -80,5 +81,6 @@ export type SignalRepository = {
 
 export interface SignalRepositoryWithLIDStore extends SignalRepository {
 	lidMapping: LIDMappingStore
+	learnLIDMappings?: (pairs: LIDMapping[], options?: { emit?: boolean }) => Promise<LIDMapping[]>
 	close?: () => void
 }

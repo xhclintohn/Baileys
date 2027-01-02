@@ -5,12 +5,66 @@ import { proto } from '../../WAProto/index.js'
 import type { Chat, Contact, LIDMapping, WAMessage } from '../Types'
 import { WAMessageStubType } from '../Types'
 import { isHostedLidUser, isHostedPnUser, isLidUser, isPnUser } from '../WABinary'
-import { toNumber } from './generics'
+import { getKeyAuthor, toNumber } from './generics'
 import type { ILogger } from './logger.js'
-import { normalizeMessageContent } from './messages'
+import { normalizeMessageContent, updateMessageWithEventResponse } from './messages'
 import { downloadContentFromMessage } from './messages-media'
 
+const MAX_HISTORY_SYNC_BYTES = 256 * 1024 * 1024
 const inflatePromise = promisify(inflate)
+
+const hydrateLegacyAddOns = (message: WAMessage) => {
+	if (!message.messageAddOns?.length) {
+		return
+	}
+	const sentAt = (addOn: proto.IMessageAddOn) =>
+		toNumber(addOn.senderTimestampMs ?? addOn.legacyMessage?.eventResponseMessage?.timestampMs ?? addOn.serverTimestampMs)
+	const addOns = [...message.messageAddOns].sort((a, b) => sentAt(a) - sentAt(b))
+	if (!message.pollUpdates?.length) {
+		const votes = new Map<string, proto.IPollUpdate>()
+		for (const addOn of addOns) {
+			if (
+				addOn.messageAddOnType !== proto.MessageAddOn.MessageAddOnType.POLL_UPDATE ||
+				!addOn.messageAddOnKey ||
+				!addOn.legacyMessage?.pollVote
+			) {
+				continue
+			}
+			votes.set(getKeyAuthor(addOn.messageAddOnKey), {
+				pollUpdateMessageKey: addOn.messageAddOnKey,
+				vote: addOn.legacyMessage.pollVote,
+				senderTimestampMs: addOn.senderTimestampMs,
+				serverTimestampMs: addOn.serverTimestampMs
+			} as proto.IPollUpdate)
+		}
+		if (votes.size) {
+			message.pollUpdates = [...votes.values()]
+		}
+	}
+	if (!message.eventResponses?.length) {
+		const responses: Pick<WAMessage, 'eventResponses'> = {}
+		for (const addOn of addOns) {
+			if (
+				addOn.messageAddOnType !== proto.MessageAddOn.MessageAddOnType.EVENT_RESPONSE ||
+				!addOn.messageAddOnKey ||
+				!addOn.legacyMessage?.eventResponseMessage
+			) {
+				continue
+			}
+			const { eventResponseMessage } = addOn.legacyMessage
+			updateMessageWithEventResponse(responses, {
+				eventResponseMessageKey: addOn.messageAddOnKey,
+				timestampMs: addOn.serverTimestampMs,
+				eventResponseMessage: addOn.senderTimestampMs
+					? { ...eventResponseMessage, timestampMs: addOn.senderTimestampMs }
+					: eventResponseMessage
+			} as proto.IEventResponse)
+		}
+		if (responses.eventResponses?.length) {
+			message.eventResponses = responses.eventResponses
+		}
+	}
+}
 
 const extractPnFromMessages = (messages: proto.IHistorySyncMsg[]): string | undefined => {
 	for (const msgItem of messages) {
@@ -32,7 +86,15 @@ export const downloadHistory = async (msg: proto.Message.IHistorySyncNotificatio
 	const stream = await downloadContentFromMessage(msg, 'md-msg-hist', { options })
 	const inflater = createInflate()
 	const chunks: Buffer[] = []
-	inflater.on('data', (chunk: Buffer) => chunks.push(chunk))
+	let total = 0
+	inflater.on('data', (chunk: Buffer) => {
+		total += chunk.length
+		if (total > MAX_HISTORY_SYNC_BYTES) {
+			inflater.destroy(new Error('history sync payload too large'))
+			return
+		}
+		chunks.push(chunk)
+	})
 	await pipeline(stream, inflater)
 
 	const buffer = Buffer.concat(chunks)
@@ -87,6 +149,7 @@ export const processHistoryMessage = (item: proto.IHistorySync, logger?: ILogger
 
 				for (const item of msgs) {
 					const message = item.message! as WAMessage
+					hydrateLegacyAddOns(message)
 					messages.push(message)
 
 					if (!chat.messages?.length) {
@@ -138,7 +201,9 @@ export const downloadAndProcessHistorySyncNotification = async (
 ) => {
 	let historyMsg: proto.HistorySync
 	if (msg.initialHistBootstrapInlinePayload) {
-		historyMsg = proto.HistorySync.decode(await inflatePromise(msg.initialHistBootstrapInlinePayload))
+		historyMsg = proto.HistorySync.decode(
+			await inflatePromise(msg.initialHistBootstrapInlinePayload, { maxOutputLength: MAX_HISTORY_SYNC_BYTES })
+		)
 	} else {
 		historyMsg = await downloadHistory(msg, options)
 	}

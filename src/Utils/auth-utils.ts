@@ -78,21 +78,37 @@ export function makeCacheableSignalKeyStore(
 		},
 		async set(data) {
 			return cacheMutex.runExclusive(async () => {
+				try {
+					await store.set(data)
+				} catch (error) {
+					for (const type in data) {
+						for (const id in data[type as keyof SignalDataTypeMap]) {
+							await cache.del(getUniqueId(type, id))
+						}
+					}
+					throw error
+				}
 				let keys = 0
 				for (const type in data) {
 					for (const id in data[type as keyof SignalDataTypeMap]) {
-						await cache.set(getUniqueId(type, id), data[type as keyof SignalDataTypeMap]![id]!)
+						const value = data[type as keyof SignalDataTypeMap]![id]
+						if (value === null || value === undefined) {
+							await cache.del(getUniqueId(type, id))
+						} else {
+							await cache.set(getUniqueId(type, id), value)
+						}
 						keys += 1
 					}
 				}
-
 				logger?.trace({ keys }, 'updated cache')
-				await store.set(data)
 			})
 		},
 		async clear() {
-			await cache.flushAll()
-			await store.clear?.()
+			try {
+				await store.clear?.()
+			} finally {
+				await cache.flushAll()
+			}
 		}
 	}
 }

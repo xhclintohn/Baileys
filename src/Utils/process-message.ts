@@ -19,16 +19,16 @@ import type {
 	WAMessageKey
 } from '../Types'
 import { WAMessageStubType } from '../Types'
-import { getContentType, getStickerReaction, normalizeMessageContent } from '../Utils/messages'
+import { getContentType, normalizeMessageContent } from '../Utils/messages'
 import {
 	areJidsSameUser,
 	isHostedLidUser,
 	isHostedPnUser,
 	isJidBroadcast,
 	isJidGroup,
-	isJidNewsletter,
 	isJidStatusBroadcast,
 	isLidUser,
+	isPnUser,
 	jidDecode,
 	jidEncode,
 	jidNormalizedUser
@@ -37,6 +37,7 @@ import { aesDecryptGCM, aesEncryptGCM, hmacSign, sha256 } from './crypto'
 import { getKeyAuthor, toNumber } from './generics'
 import { downloadAndProcessHistorySyncNotification } from './history'
 import type { ILogger } from './logger'
+import { stringifyMessageIdentity } from './message-identity'
 import { buildMergedTcTokenIndexWrite, resolveTcTokenJid } from './tc-token-utils'
 
 type ProcessMessageContext = {
@@ -122,6 +123,85 @@ export async function storeTcTokensFromHistorySync(
 	}
 }
 
+const isLidJid = (jid: string | undefined) => Boolean(isLidUser(jid) || isHostedLidUser(jid))
+const isPnJid = (jid: string | undefined) => Boolean(isPnUser(jid) || isHostedPnUser(jid))
+const isSameNamespaceUser = (a: string | undefined, b: string | undefined) => {
+	if (!a || !b || !areJidsSameUser(a, b)) {
+		return false
+	}
+	if (isLidJid(a) || isLidJid(b)) {
+		return isLidJid(a) && isLidJid(b)
+	}
+	if (isPnJid(a) || isPnJid(b)) {
+		return isPnJid(a) && isPnJid(b)
+	}
+	return jidDecode(a)?.server === jidDecode(b)?.server
+}
+const isMeJid = (jid: string | undefined, meId: string, meLid: string) =>
+	Boolean(jid && (isLidJid(jid) ? meLid && isSameNamespaceUser(jid, meLid) : isPnJid(jid) && meId && isSameNamespaceUser(jid, meId)))
+
+
+const recoveredGroupMessages = new Map<string, { digest: string; at: number }>()
+const recoveredKey = (msg: WAMessage) => {
+	const { id, remoteJid, participant, fromMe } = msg.key
+	if (!id || fromMe !== false || !participant || !remoteJid || !isJidGroup(remoteJid) || msg.messageStubType) {
+		return undefined
+	}
+	const message = msg.message
+	if (!message?.conversation && !message?.extendedTextMessage?.text && !message?.imageMessage) {
+		return undefined
+	}
+	if (message.imageMessage && (message.imageMessage.viewOnce || !message.imageMessage.directPath)) {
+		return undefined
+	}
+	return JSON.stringify([remoteJid, jidNormalizedUser(participant), id])
+}
+const recoveredDigest = (msg: WAMessage) => {
+	const message = msg.message!
+	if (message.imageMessage) {
+		const imageMessage = { ...message.imageMessage }
+		delete imageMessage.jpegThumbnail
+		delete imageMessage.viewOnce
+		const context = { ...message.messageContextInfo }
+		delete context.deviceListMetadata
+		delete context.deviceListMetadataVersion
+		const messageContextInfo = proto.MessageContextInfo.encode(context).finish().length ? context : undefined
+		return sha256(Buffer.from(proto.Message.encode({ imageMessage, messageContextInfo }).finish())).toString('base64')
+	}
+	return sha256(
+		Buffer.from(
+			proto.Message.encode({ conversation: message.conversation, extendedTextMessage: message.extendedTextMessage }).finish()
+		)
+	).toString('base64')
+}
+export const rememberRecoveredGroupMessage = (msg: WAMessage) => {
+	const key = recoveredKey(msg)
+	if (!key) {
+		return
+	}
+	const now = Date.now()
+	for (const [k, v] of recoveredGroupMessages) {
+		if (now - v.at > 10 * 60 * 1000) {
+			recoveredGroupMessages.delete(k)
+		}
+	}
+	if (recoveredGroupMessages.size >= 1024) {
+		recoveredGroupMessages.delete(recoveredGroupMessages.keys().next().value!)
+	}
+	recoveredGroupMessages.set(key, { digest: recoveredDigest(msg), at: now })
+}
+export const isRecoveredGroupMessage = (msg: WAMessage) => {
+	const key = recoveredKey(msg)
+	if (!key) {
+		return false
+	}
+	const entry = recoveredGroupMessages.get(key)
+	if (!entry || Date.now() - entry.at > 10 * 60 * 1000) {
+		return false
+	}
+	return entry.digest === recoveredDigest(msg)
+}
+
 export const cleanMessage = (message: WAMessage, meId: string, meLid: string) => {
 	if (isHostedPnUser(message.key.remoteJid!) || isHostedLidUser(message.key.remoteJid!)) {
 		message.key.remoteJid = jidEncode(
@@ -146,11 +226,6 @@ export const cleanMessage = (message: WAMessage, meId: string, meLid: string) =>
 		normaliseKey(content.reactionMessage.key!)
 	}
 
-	const stickerReaction = getStickerReaction(message.message)
-	if (stickerReaction) {
-		normaliseKey(stickerReaction.key)
-	}
-
 	if (content?.pollUpdateMessage) {
 		normaliseKey(content.pollUpdateMessage.pollCreationMessageKey!)
 	}
@@ -158,8 +233,7 @@ export const cleanMessage = (message: WAMessage, meId: string, meLid: string) =>
 	function normaliseKey(msgKey: WAMessageKey) {
 		if (!message.key.fromMe) {
 			msgKey.fromMe = !msgKey.fromMe
-				? areJidsSameUser(msgKey.participant || msgKey.remoteJid!, meId) ||
-					areJidsSameUser(msgKey.participant || msgKey.remoteJid!, meLid)
+				? isMeJid(msgKey.participant || msgKey.remoteJid || undefined, meId, meLid)
 				:
 					false
 			msgKey.remoteJid = message.key.remoteJid
@@ -178,7 +252,6 @@ export const isRealMessage = (message: WAMessage) => {
 		hasSomeContent &&
 		!normalizedContent?.protocolMessage &&
 		!normalizedContent?.reactionMessage &&
-		!getStickerReaction(message.message) &&
 		!normalizedContent?.pollUpdateMessage
 	)
 }
@@ -269,79 +342,6 @@ export function encryptPollVote(
 	}
 }
 
-export function buildPollAddOptionMessage(
-	key: WAMessageKey,
-	optionName: string,
-	messageSecret: Uint8Array,
-	originalSender: string,
-	addonSender: string
-): proto.IMessage {
-	if (!key.id) {
-		throw new Boom('Poll add-option requires the poll message ID', { statusCode: 400 })
-	}
-
-	if (!optionName) {
-		throw new Boom('Poll add-option requires an option name', { statusCode: 400 })
-	}
-
-	const sign = Buffer.concat([
-		Buffer.from(key.id),
-		Buffer.from(jidNormalizedUser(originalSender)),
-		Buffer.from(jidNormalizedUser(addonSender)),
-		Buffer.from('Poll Add Option'),
-		new Uint8Array([1])
-	])
-	const key0 = hmacSign(messageSecret, new Uint8Array(32), 'sha256')
-	const encKey = hmacSign(sign, key0, 'sha256')
-	const aad = Buffer.from(`${key.id}\u0000${jidNormalizedUser(addonSender)}`)
-	const plaintext = proto.Message.encode({
-		pollAddOptionMessage: {
-			pollCreationMessageKey: key,
-			addOption: { optionName }
-		}
-	}).finish()
-	const encIv = randomBytes(12)
-	const encPayload = aesEncryptGCM(plaintext, encKey, encIv, aad)
-	return {
-		secretEncryptedMessage: {
-			targetMessageKey: key,
-			secretEncType: proto.Message.SecretEncryptedMessage.SecretEncType.POLL_ADD_OPTION,
-			encPayload,
-			encIv
-		},
-		messageContextInfo: {
-			messageSecret: randomBytes(32),
-			messageAssociation: {
-				associationType: 20 as proto.MessageAssociation.AssociationType,
-				parentMessageKey: key
-			}
-		}
-	}
-}
-
-export function decryptPollAddOptionMessage(
-	{ encPayload, encIv }: proto.Message.ISecretEncryptedMessage,
-	{
-		pollCreatorJid,
-		pollMsgId,
-		pollEncKey,
-		addonSenderJid
-	}: { pollCreatorJid: string; pollMsgId: string; pollEncKey: Uint8Array; addonSenderJid: string }
-) {
-	const sign = Buffer.concat([
-		Buffer.from(pollMsgId),
-		Buffer.from(jidNormalizedUser(pollCreatorJid)),
-		Buffer.from(jidNormalizedUser(addonSenderJid)),
-		Buffer.from('Poll Add Option'),
-		new Uint8Array([1])
-	])
-	const key0 = hmacSign(pollEncKey, new Uint8Array(32), 'sha256')
-	const decKey = hmacSign(sign, key0, 'sha256')
-	const aad = Buffer.from(`${pollMsgId}\u0000${jidNormalizedUser(addonSenderJid)}`)
-	const decrypted = aesDecryptGCM(encPayload!, decKey, encIv!, aad)
-	return proto.Message.decode(decrypted)
-}
-
 export function decryptEventResponse(
 	{ encPayload, encIv }: proto.Message.IPollEncValue,
 	{ eventCreatorJid, eventMsgId, eventEncKey, responderJid }: EventContext
@@ -396,35 +396,6 @@ const processMessage = async (
 	}
 
 	const content = normalizeMessageContent(message.message)
-
-	if (isRealMsg && chat.id && !isJidGroup(chat.id) && !isJidBroadcast(chat.id) && !isJidNewsletter(chat.id)) {
-		const contentType = getContentType(content)
-		const msgContent = contentType ? content?.[contentType] : undefined
-		const contextInfo =
-			typeof msgContent === 'object' && msgContent !== null && 'contextInfo' in msgContent
-				? msgContent.contextInfo
-				: undefined
-		if (contextInfo) {
-			const hasExpiration =
-				Object.prototype.hasOwnProperty.call(contextInfo, 'expiration') &&
-				contextInfo.expiration !== undefined &&
-				contextInfo.expiration !== null
-			const hasSettingTs =
-				Object.prototype.hasOwnProperty.call(contextInfo, 'ephemeralSettingTimestamp') &&
-				contextInfo.ephemeralSettingTimestamp !== undefined &&
-				contextInfo.ephemeralSettingTimestamp !== null
-			if ((hasExpiration && contextInfo.expiration! > 0) || hasSettingTs) {
-				chat.ephemeralExpiration = contextInfo.expiration || null
-				if (hasSettingTs) {
-					chat.ephemeralSettingTimestamp = toNumber(contextInfo.ephemeralSettingTimestamp)
-				}
-
-				if (Object.prototype.hasOwnProperty.call(contextInfo, 'disappearingMode') && contextInfo.disappearingMode) {
-					chat.disappearingMode = contextInfo.disappearingMode
-				}
-			}
-		}
-	}
 
 	if ((isRealMsg || content?.reactionMessage?.key?.fromMe) && accountSettings?.unarchiveChats) {
 		chat.archived = false
@@ -543,16 +514,6 @@ const processMessage = async (
 					ephemeralExpiration: protocolMsg.ephemeralExpiration || null
 				})
 				break
-			case proto.Message.ProtocolMessage.Type.EPHEMERAL_SYNC_RESPONSE:
-				if (chat.id && !isJidGroup(chat.id)) {
-					Object.assign(chat, {
-						ephemeralSettingTimestamp: toNumber(protocolMsg.ephemeralSettingTimestamp || message.messageTimestamp),
-						ephemeralExpiration: protocolMsg.ephemeralExpiration || null,
-						...(protocolMsg.disappearingMode ? { disappearingMode: protocolMsg.disappearingMode } : {})
-					})
-				}
-
-				break
 			case proto.Message.ProtocolMessage.Type.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE:
 				const response = protocolMsg.peerDataOperationRequestResponseMessage!
 				if (response) {
@@ -566,9 +527,10 @@ const processMessage = async (
 						try {
 							const webMessageInfo = proto.WebMessageInfo.decode(retryResponse.webMessageInfoBytes)
 							const msgId = webMessageInfo.key?.id
-							const cachedData = msgId ? await placeholderResendCache?.get<Partial<WAMessage> | true>(msgId) : undefined
-							if (msgId) {
-								await placeholderResendCache?.del(msgId)
+							const identityKey = webMessageInfo.key ? stringifyMessageIdentity(webMessageInfo.key) : msgId
+							const cachedData = identityKey ? await placeholderResendCache?.get<Partial<WAMessage> | true>(identityKey) : undefined
+							if (identityKey) {
+								await placeholderResendCache?.del(identityKey)
 							}
 
 							let finalMsg: WAMessage
@@ -583,6 +545,7 @@ const processMessage = async (
 								finalMsg = webMessageInfo as WAMessage
 							}
 
+							rememberRecoveredGroupMessage(finalMsg)
 							logger?.debug({ msgId, requestId: response.stanzaId }, 'received placeholder resend')
 
 							ev.emit('messages.upsert', {
@@ -616,10 +579,10 @@ const processMessage = async (
 				break
 			case proto.Message.ProtocolMessage.Type.GROUP_MEMBER_LABEL_CHANGE:
 				const labelAssociationMsg = protocolMsg.memberLabel
-				if (labelAssociationMsg) {
+				if (labelAssociationMsg?.label) {
 					ev.emit('group.member-tag.update', {
 						groupId: chat.id!,
-						label: labelAssociationMsg.label ?? '',
+						label: labelAssociationMsg.label,
 						participant: message.key.participant!,
 						participantAlt: message.key.participantAlt!,
 						messageTimestamp: Number(message.messageTimestamp)
@@ -645,14 +608,6 @@ const processMessage = async (
 					}
 				}
 		}
-	} else if (getStickerReaction(message.message)) {
-		const stickerReaction = getStickerReaction(message.message)!
-		ev.emit('messages.sticker-reaction', [
-			{
-				key: stickerReaction.key,
-				stickerReaction: { key: message.key, stickerMessage: stickerReaction.stickerMessage }
-			}
-		])
 	} else if (content?.reactionMessage) {
 		const reaction: proto.IReaction = {
 			...content.reactionMessage,
