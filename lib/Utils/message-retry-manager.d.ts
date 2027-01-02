@@ -1,5 +1,6 @@
 import type { proto } from '../../WAProto/index.js';
 import type { ILogger } from './logger.js';
+import { type MessageIdentity } from './message-identity.js';
 export interface RecentMessageKey {
     to: string;
     id: string;
@@ -58,18 +59,19 @@ export declare class MessageRetryManager {
     };
     parseRetryErrorCode(errorAttr: string | undefined): RetryReason | undefined;
     isMacError(errorCode: RetryReason | undefined): boolean;
-    incrementRetryCount(messageId: string): number;
-    getRetryCount(messageId: string): number;
-    restoreRetryCount(messageId: string, retryCount: number): void;
-    hasExceededMaxRetries(messageId: string): boolean;
-    markRetrySuccess(messageId: string): void;
-    markRetryFailed(messageId: string): void;
-    schedulePhoneRequest(messageId: string, callback: () => void, delay?: number): void;
-    cancelPendingPhoneRequest(messageId: string): void;
+    incrementRetryCount(messageId: string | MessageIdentity): number;
+    getRetryCount(messageId: string | MessageIdentity): number;
+    restoreRetryCount(messageId: string | MessageIdentity, retryCount: number): void;
+    hasExceededMaxRetries(messageId: string | MessageIdentity): boolean;
+    markRetrySuccess(messageId: string | MessageIdentity): void;
+    markRetryFailed(messageId: string | MessageIdentity): void;
+    schedulePhoneRequest(messageId: string | MessageIdentity, callback: () => void, delay?: number): void;
+    cancelPendingPhoneRequest(messageId: string | MessageIdentity): void;
     clear(): void;
     saveBaseKey(addr: string, msgId: string, baseKey: Uint8Array): void;
     hasSameBaseKey(addr: string, msgId: string, baseKey: Uint8Array): boolean;
     deleteBaseKey(addr: string, msgId: string): void;
+    private resolveKey;
     private keyToString;
     private removeRecentMessage;
 }
