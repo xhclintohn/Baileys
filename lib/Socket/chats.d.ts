@@ -40,7 +40,6 @@ export declare const makeChatsSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../WAUSync").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../WAUSync").USyncQueryResultList[] | undefined>;
-    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: WAMediaUpload, options?: ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
@@ -80,7 +79,6 @@ export declare const makeChatsSocket: (config: SocketConfig) => {
     star: (jid: string, messages: {
         id: string;
         fromMe?: boolean;
-        participant?: string | null;
     }[], star: boolean) => Promise<void>;
     addOrEditQuickReply: (quickReply: QuickReplyAction) => Promise<void>;
     removeQuickReply: (timestamp: string) => Promise<void>;
@@ -124,8 +122,7 @@ export declare const makeChatsSocket: (config: SocketConfig) => {
     onWhatsApp: (...phoneNumber: string[]) => Promise<{
         jid: string;
         exists: boolean;
-        lid?: string;
-    }[]>;
+    }[] | undefined>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<import("../Types").NewChatMessageCapInfo>;
     offlineResume: {

@@ -3,7 +3,7 @@ import { Boom } from '@hapi/boom';
 import Long from 'long';
 import { proto } from '../../WAProto/index.js';
 import type { MessageReceiptType, ArticleCardOptions, MessageRelayOptions, NewChatMessageCapInfo, SocketConfig, WAMessage, WAMessageKey } from '../Types/index.js';
-import { type BinaryNode, type FullJid } from '../WABinary/index.js';
+import { type BinaryNode, type JidWithDevice } from '../WABinary/index.js';
 export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     sendArticleCard: (jid: string, card: ArticleCardOptions) => Promise<WAMessage | undefined>;
     sendMessageAck: (node: BinaryNode, errorCode?: number) => Promise<void>;
@@ -14,19 +14,16 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     fetchMessageHistory: (count: number, oldestMsgKey: WAMessageKey, oldestMsgTimestamp: number | Long) => Promise<string>;
     requestPlaceholderResend: (messageKey: WAMessageKey, msgData?: Partial<WAMessage>) => Promise<string | undefined>;
     messageRetryManager: import("../Utils").MessageRetryManager | null;
+    sendPurpleGroupStatus: (jid: string, content: import("./toxicFeatures.js").PurpleGroupStatusContent) => Promise<string>;
+    sendPremiumSticker: (jid: string, content: import("./toxicFeatures.js").PremiumStickerContent) => Promise<string>;
+    sendRichMessage: (jid: string, content: import("./toxicFeatures.js").RichMessageContent) => Promise<string>;
+    participantTag: (jid: string, options?: import("./toxicFeatures.js").ParticipantTagOptions) => Promise<string>;
     issuePrivacyTokens: (jids: string[], timestamp?: number) => Promise<any>;
     assertSessions: (jids: string[], force?: boolean) => Promise<boolean>;
-    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, newsletterSubscriberOnly, newsletterMutation, newsletterMessage, isSecret, protected: protectedSend, me: meOnly }: MessageRelayOptions & {
-        newsletterMutation?: "edit" | "revoke";
-        newsletterMessage?: WAMessage;
-    }) => Promise<string>;
+    relayMessage: (jid: string, message: proto.IMessage, { messageId: msgId, participant, additionalAttributes, additionalNodes, useUserDevicesCache, useCachedGroupMetadata, statusJidList, isSecret, protected: protectedSend, me: meOnly }: MessageRelayOptions) => Promise<string>;
     sendPollVote: (jid: string, pollCreationMessageKey: WAMessageKey, options: string | string[], pollInfo: {
         messageSecret: Uint8Array;
         creatorJid?: string;
-    }) => Promise<WAMessage>;
-    sendEventResponse: (jid: string, key: WAMessageKey, response: "going" | "notGoing" | "maybe", options?: {
-        extraGuestCount?: number;
-        messageSecret?: Uint8Array;
     }) => Promise<WAMessage>;
     pinMessage: (jid: string, key: WAMessageKey, duration?: 86400 | 604800 | 2592000) => Promise<WAMessage>;
     unpinMessage: (jid: string, key: WAMessageKey) => Promise<WAMessage>;
@@ -45,7 +42,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         nodes: BinaryNode[];
         shouldIncludeDeviceIdentity: boolean;
     }>;
-    getUSyncDevices: (jids: string[], useCache: boolean, ignoreZeroDevices: boolean) => Promise<(import("../WABinary").JidWithDevice & {
+    getUSyncDevices: (jids: string[], useCache: boolean, ignoreZeroDevices: boolean) => Promise<(JidWithDevice & {
         jid: string;
     })[]>;
     updateMemberLabel: (jid: string, memberLabel: string) => Promise<string>;
@@ -56,13 +53,12 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
         url: string;
     } | proto.Message.IChatCustomImageWallpaper, options?: import("../Types").ChatWallpaperOptions & MessageRelayOptions) => Promise<string>;
     toxicHandler: import("./groupStatus.js").ToxicHandler;
-    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | NodeCache<FullJid[]>;
+    userDevicesCache: import("../Types").PossiblyExtendedCacheStore | NodeCache<JidWithDevice[]>;
     devicesMutex: {
         mutex<T>(code: () => Promise<T> | T): Promise<T>;
     };
     sendStatusMention: (content: Record<string, any>, jids?: string[]) => Promise<WAMessage>;
     sendGroupStatus: (jid: string, content: import("../Types").AnyMessageContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<WAMessage>;
-    sendGroupMusicStatus: (jid: string, content: import("./groupStatus.js").GroupMusicStatusContent, options?: import("./groupStatus.js").GroupStatusOptions) => Promise<WAMessage>;
     deleteGroupStatus: (jid: string, key: {
         id: string;
         participant?: string;
@@ -318,15 +314,6 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     groupToggleEphemeral: (jid: string, ephemeralExpiration: number) => Promise<void>;
     groupSettingUpdate: (jid: string, setting: "announcement" | "not_announcement" | "locked" | "unlocked") => Promise<void>;
     groupMemberAddMode: (jid: string, mode: "admin_add" | "all_member_add") => Promise<void>;
-    groupAllowAdminReports: (jid: string, allow: boolean) => Promise<void>;
-    groupFetchAdminReports: (jid: string) => Promise<{
-        messageId: string;
-        reporters: {
-            jid: string;
-            timestamp: number;
-        }[];
-    }[]>;
-    groupReportMessageToAdmins: (jid: string, messageId: string) => Promise<void>;
     groupJoinApprovalMode: (jid: string, mode: "on" | "off") => Promise<void>;
     groupFetchAllParticipating: () => Promise<{
         [_: string]: import("../Types").GroupMetadata;
@@ -360,7 +347,6 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     fetchBlocklist: () => Promise<(string | undefined)[]>;
     fetchStatus: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
     fetchDisappearingDuration: (...jids: string[]) => Promise<import("../index.js").USyncQueryResultList[] | undefined>;
-    isBlocked: (jid: string) => Promise<boolean | null>;
     updateProfilePicture: (jid: string, content: import("../Types").WAMediaUpload, options?: import("../Utils").ProfilePictureOptions) => Promise<void>;
     removeProfilePicture: (jid: string) => Promise<void>;
     updateProfileStatus: (status: string) => Promise<void>;
@@ -400,7 +386,6 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     star: (jid: string, messages: {
         id: string;
         fromMe?: boolean;
-        participant?: string | null;
     }[], star: boolean) => Promise<void>;
     addOrEditQuickReply: (quickReply: import("../Types/Bussines.js").QuickReplyAction) => Promise<void>;
     removeQuickReply: (timestamp: string) => Promise<void>;
@@ -444,8 +429,7 @@ export declare const makeMessagesRecvSocket: (config: SocketConfig) => {
     onWhatsApp: (...phoneNumber: string[]) => Promise<{
         jid: string;
         exists: boolean;
-        lid?: string;
-    }[]>;
+    }[] | undefined>;
     fetchAccountReachoutTimelock: () => Promise<import("../Types").ReachoutTimelockState>;
     fetchNewChatMessageCap: () => Promise<NewChatMessageCapInfo>;
     offlineResume: {
