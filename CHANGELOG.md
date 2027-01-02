@@ -1,3 +1,17 @@
+# 1.10.0 (2027-01-02)
+
+### Features
+- **Purple group status** - `sendPurpleGroupStatus(jid, content)` posts a close-friends group status with text, image, video, audio or sticker.
+- **Premium sticker** - `sendPremiumSticker(jid, sticker)` sends a sticker with the premium flag set, the same way animated Lottie `.was` stickers are marked.
+- **Rich message** - `sendRichMessage(jid, content)` sends Meta AI style rich messages with text, highlighted code, tables and media.
+- **Participant tag** - `participantTag(jid, text)` tags group members with own-mention participant nodes.
+
+### Fixes
+- Message identity keying for the event buffer, retry manager and placeholder resend cache, so messages from different senders no longer collide.
+- JID namespace comparison for revoke and poll handling across phone number and LID forms.
+- Async event listener errors are caught and logged instead of crashing the socket.
+- Duplicate group messages after phone recovery are suppressed.
+
 # 1.9.9 (2026-12-20)
 
 ### Documentation
